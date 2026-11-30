@@ -305,7 +305,7 @@ export function BulkOperations({ products = [], filteredProducts, onProductsUpda
       location: find(["الموقع", "location", "shelf", "bin", "الرف"]),
       category: find(["التصنيف", "category", "group", "type", "المجموعة"]),
       unit: find(["الوحدة", "unit", "uom"]),
-      quantityPerCarton: find(["الكمية/الكرتون", "qty/carton", "qty per carton", "كرتون", "carton qty"]),
+      quantityPerCarton: find(["الكمية/الكرتون", "qty/carton", "qty per carton", "كرتون", "carton qty", "unit per carton", "units per carton", "unit/carton", "pack size", "شد الكرتون"]),
       openingStock: find(["المخزون الابتدائي", "opening stock", "start qty", "b.bal"]),
       purchases: find(["المشتريات", "purchases", "in", "received", "وارد"]),
       issues: find(["المصروفات", "issues", "out", "sold", "صادر", "مبيعات"]),
@@ -1073,7 +1073,11 @@ export function BulkOperations({ products = [], filteredProducts, onProductsUpda
       const cartonWidth = colMap.cartonWidth >= 0 ? Math.max(0, parseArabicNum(row[colMap.cartonWidth])) : undefined
       const cartonHeight = colMap.cartonHeight >= 0 ? Math.max(0, parseArabicNum(row[colMap.cartonHeight])) : undefined
       const cartonUnit = colMap.cartonUnit >= 0 ? String(row[colMap.cartonUnit] || "").trim() : undefined
-      const quantityPerCarton = colMap.quantityPerCarton >= 0 && row[colMap.quantityPerCarton] !== undefined && String(row[colMap.quantityPerCarton]).trim() !== "" ? Math.max(1, parseArabicNum(row[colMap.quantityPerCarton])) : 1
+      let quantityPerCarton = 1
+      if (colMap.quantityPerCarton >= 0 && row[colMap.quantityPerCarton] !== undefined && row[colMap.quantityPerCarton] !== null && String(row[colMap.quantityPerCarton]).trim() !== "") {
+        const parsed = parseArabicNum(row[colMap.quantityPerCarton])
+        quantityPerCarton = (!isNaN(parsed) && parsed > 0) ? parsed : 1
+      }
       const cartonBarcode = colMap.cartonBarcode >= 0 ? String(row[colMap.cartonBarcode] || "").trim() : undefined
 
       let image: string | undefined = undefined
@@ -1784,7 +1788,7 @@ export function BulkOperations({ products = [], filteredProducts, onProductsUpda
                                   newP['currentStock'] !== undefined;
 
                                 updateFields.forEach(field => {
-                                  if (newP[field] !== undefined) {
+                                  if (columnMapping[field] !== undefined && columnMapping[field] >= 0 && newP[field] !== undefined) {
                                     // 🛡️ IMAGE GUARD
                                     if (field === 'image' && (!columnMapping['image'] || columnMapping['image'] === -1)) return;
                                     updates[field] = newP[field]

@@ -135,11 +135,11 @@ async function resolveUnitAndPackForProduct(params: {
 
   let quantityPerCarton = Number(websiteProduct?.quantityPerCarton) || 0
 
-  if (quantityPerCarton <= 1 && params.excelRow?.packSize && params.excelRow.packSize > 1) {
+  if (quantityPerCarton <= 0 && params.excelRow?.packSize && params.excelRow.packSize > 0) {
     quantityPerCarton = params.excelRow.packSize
   }
 
-  if (quantityPerCarton <= 1) {
+  if (quantityPerCarton <= 0) {
     const isContainerUnit = /كرتون|box|carton|ctn|ربطة|شدة|باكيت|كيس|درزن|pack/i.test(
       warehouseUnit
     )
@@ -149,16 +149,16 @@ async function resolveUnitAndPackForProduct(params: {
     if (isContainerUnit && isSingleOdooUnit) {
       const fromExcelName = extractPackSizeFromText(params.excelRow?.name || "")
       const fromInvoiceName = extractPackSizeFromText(params.invoiceProductName || "")
-      if (fromExcelName && fromExcelName > 1) {
+      if (fromExcelName && fromExcelName > 0) {
         quantityPerCarton = fromExcelName
-      } else if (fromInvoiceName && fromInvoiceName > 1) {
+      } else if (fromInvoiceName && fromInvoiceName > 0) {
         quantityPerCarton = fromInvoiceName
       }
     }
   }
 
   return {
-    quantityPerCarton: Math.max(1, quantityPerCarton || 1),
+    quantityPerCarton: (!isNaN(quantityPerCarton) && quantityPerCarton > 0) ? quantityPerCarton : 1,
     warehouseUnit,
   }
 }
@@ -825,16 +825,14 @@ export function OdooExcelDeductionModal({
               .equals(val.code)
               .first()
             if (websiteProduct) {
-              quantityPerCarton = Math.max(
-                1,
-                Number(websiteProduct.quantityPerCarton) || 1
-              )
+              const wpCarton = Number(websiteProduct.quantityPerCarton)
+              quantityPerCarton = (!isNaN(wpCarton) && wpCarton > 0) ? wpCarton : 1
               warehouseUnit = websiteProduct.unit || "Carton"
             }
           }
 
           const whQty = Number(
-            (val.odooQty / Math.max(1, quantityPerCarton)).toFixed(2)
+            (val.odooQty / (quantityPerCarton > 0 ? quantityPerCarton : 1)).toFixed(2)
           )
 
           items.push({

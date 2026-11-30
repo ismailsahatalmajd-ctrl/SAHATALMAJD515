@@ -1818,6 +1818,8 @@ export function ProductsTable({
                 <label className="text-sm font-medium">الكمية/الكرتون</label>
                 <Input
                   type="number"
+                  step="any"
+                  min={0}
                   placeholder="1"
                   onChange={e => setBulkUpdates({ ...bulkUpdates, quantityPerCarton: Number(e.target.value) })}
                 />

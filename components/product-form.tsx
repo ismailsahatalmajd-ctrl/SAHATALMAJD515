@@ -288,7 +288,9 @@ export function ProductForm({ open, onOpenChange, onSubmit, product, categories 
           cartonLength: Number(formData.cartonLength || 0),
           cartonWidth: Number(formData.cartonWidth || 0),
           cartonHeight: Number(formData.cartonHeight || 0),
-          quantityPerCarton: (formData.quantityPerCarton || 0) === 0 ? 1 : Number(formData.quantityPerCarton || 1),
+          quantityPerCarton: (!isNaN(Number(formData.quantityPerCarton)) && Number(formData.quantityPerCarton) > 0)
+            ? Number(formData.quantityPerCarton)
+            : 1,
           price: Number(formData.price || 0),
           category: formData.category,
           image: formData.image,
@@ -310,7 +312,9 @@ export function ProductForm({ open, onOpenChange, onSubmit, product, categories 
         const qty = typeof formData.quantity === "number" && formData.quantity >= 0 ? Number(formData.quantity) : 0
         const dataToSubmit = {
           ...formData,
-          quantityPerCarton: (formData.quantityPerCarton || 0) === 0 ? 1 : formData.quantityPerCarton,
+          quantityPerCarton: (!isNaN(Number(formData.quantityPerCarton)) && Number(formData.quantityPerCarton) > 0)
+            ? Number(formData.quantityPerCarton)
+            : 1,
           openingStock: qty,
         }
 
@@ -596,8 +600,9 @@ export function ProductForm({ open, onOpenChange, onSubmit, product, categories 
                 <Input
                   id="quantityPerCarton"
                   type="number"
-                  min={1}
-                  value={formData.quantityPerCarton ?? 1}
+                  step="any"
+                  min={0}
+                  value={formData.quantityPerCarton ?? ""}
                   onChange={(e) => handleChange("quantityPerCarton", e.target.value)}
                 />
               </div>

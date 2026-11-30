@@ -91,7 +91,7 @@ interface FixerLineItem {
   savedSuccess?: boolean
 }
 
-type SortViewMode = "by_product" | "by_invoice"
+type SortViewMode = "by_product" | "by_invoice" | "by_odoo"
 type RoundingRule = "ceil" | "nearest" | "multiply"
 
 interface OdooUnitFixerModalProps {
@@ -143,9 +143,9 @@ function computeSuggestedOdooQty(
   qtyPerCarton: number,
   rule: RoundingRule
 ): number {
-  const factor = Math.max(1, Number(qtyPerCarton) || 1)
+  const factor = (!isNaN(Number(qtyPerCarton)) && Number(qtyPerCarton) > 0) ? Number(qtyPerCarton) : 1
   const qty = Math.max(0, Number(originalQty) || 0)
-  if (factor <= 1 || qty <= 0) return qty || 1
+  if (factor <= 0 || qty <= 0) return qty || 1
 
   if (rule === "multiply") {
     return Math.max(1, Math.round(qty)) * factor
@@ -166,8 +166,8 @@ function computeSuggestedOdooQty(
 }
 
 function isBrokenCarton(qty: number, qtyPerCarton: number): boolean {
-  const factor = Number(qtyPerCarton) || 1
-  if (factor <= 1) return false
+  const factor = (!isNaN(Number(qtyPerCarton)) && Number(qtyPerCarton) > 0) ? Number(qtyPerCarton) : 1
+  if (factor <= 0) return false
   if (qty <= 0) return true
   const ratio = qty / factor
   return Math.abs(ratio - Math.round(ratio)) > 0.001
@@ -890,7 +890,7 @@ export function OdooUnitFixerModal({
     fallbackLineId: number,
     newFactor: number
   ) => {
-    const factor = Math.max(1, Number(newFactor) || 1)
+    const factor = (!isNaN(Number(newFactor)) && Number(newFactor) > 0) ? Number(newFactor) : 1
     setLines((prev) =>
       prev.map((item) => {
         const isMatch = productCode
@@ -1239,10 +1239,14 @@ export function OdooUnitFixerModal({
         if (keyA !== keyB) return keyA.localeCompare(keyB, "en")
         return a.branchName.localeCompare(b.branchName, "ar")
       })
+    } else if (sortMode === "by_odoo") {
+      list.sort((a, b) => {
+        return (a.lineId || 0) - (b.lineId || 0)
+      })
     } else {
       list.sort((a, b) => {
         if (a.requestId !== b.requestId) return a.requestId - b.requestId
-        return a.productName.localeCompare(b.productName, "en")
+        return (a.lineId || 0) - (b.lineId || 0)
       })
     }
 
@@ -1309,41 +1313,53 @@ export function OdooUnitFixerModal({
         <div className="bg-slate-50 border rounded-lg p-3 space-y-3 my-1">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
             {/* 1. Sort / Grouping Mode Filter */}
-            <div className="md:col-span-4 flex flex-col gap-1">
+            <div className="md:col-span-5 flex flex-col gap-1">
               <span className="text-xs font-bold text-slate-600 flex items-center gap-1">
                 <ArrowUpDown className="h-3.5 w-3.5 text-blue-600" />
                 طريقة الترتيب والعرض / Sort & View Mode:
               </span>
-              <div className="grid grid-cols-2 gap-1.5 bg-white p-1 rounded-md border">
+              <div className="grid grid-cols-3 gap-1 bg-white p-1 rounded-md border">
                 <button
                   type="button"
                   onClick={() => setSortMode("by_product")}
-                  className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded text-[11px] whitespace-nowrap font-bold transition-all ${
+                  className={`flex items-center justify-center gap-1 py-1.5 px-1.5 rounded text-[11px] whitespace-nowrap font-bold transition-all ${
                     sortMode === "by_product"
                       ? "bg-white text-black border-2 border-blue-600 shadow-sm"
                       : "text-slate-600 border border-transparent hover:bg-slate-50"
                   }`}
                 >
                   <Package className="h-3.5 w-3.5 flex-shrink-0 text-blue-600" />
-                  <span>حسب المنتجات / By Product</span>
+                  <span>حسب المنتجات</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setSortMode("by_invoice")}
-                  className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded text-[11px] whitespace-nowrap font-bold transition-all ${
+                  className={`flex items-center justify-center gap-1 py-1.5 px-1.5 rounded text-[11px] whitespace-nowrap font-bold transition-all ${
                     sortMode === "by_invoice"
                       ? "bg-white text-black border-2 border-blue-600 shadow-sm"
                       : "text-slate-600 border border-transparent hover:bg-slate-50"
                   }`}
                 >
                   <FileText className="h-3.5 w-3.5 flex-shrink-0 text-blue-600" />
-                  <span>حسب الفاتورة / By Invoice</span>
+                  <span>حسب الفاتورة</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSortMode("by_odoo")}
+                  className={`flex items-center justify-center gap-1 py-1.5 px-1.5 rounded text-[11px] whitespace-nowrap font-bold transition-all ${
+                    sortMode === "by_odoo"
+                      ? "bg-white text-black border-2 border-blue-600 shadow-sm"
+                      : "text-slate-600 border border-transparent hover:bg-slate-50"
+                  }`}
+                >
+                  <ArrowUpDown className="h-3.5 w-3.5 flex-shrink-0 text-blue-600" />
+                  <span>ترتيب الأودو</span>
                 </button>
               </div>
             </div>
 
             {/* 2. Automatic Rounding Rule Selector */}
-            <div className="md:col-span-5 flex flex-col justify-end h-full pt-4">
+            <div className="md:col-span-4 flex flex-col justify-end h-full pt-4">
               <div className="flex items-center gap-1 bg-white p-1 rounded-md border">
                 <button
                   type="button"
@@ -1538,10 +1554,14 @@ export function OdooUnitFixerModal({
                   const currentGroupKey =
                     sortMode === "by_product"
                       ? item.productCode || item.productName
+                      : sortMode === "by_odoo"
+                      ? "odoo_all"
                       : String(item.requestId)
                   const prevGroupKey = prevItem
                     ? sortMode === "by_product"
                       ? prevItem.productCode || prevItem.productName
+                      : sortMode === "by_odoo"
+                      ? "odoo_all"
                       : String(prevItem.requestId)
                     : null
                   const isNewGroup = currentGroupKey !== prevGroupKey
@@ -1550,6 +1570,8 @@ export function OdooUnitFixerModal({
                     ? filteredLines.filter((x) =>
                         sortMode === "by_product"
                           ? (x.productCode || x.productName) === currentGroupKey
+                          : sortMode === "by_odoo"
+                          ? true
                           : String(x.requestId) === currentGroupKey
                       )
                     : []
@@ -1611,6 +1633,14 @@ export function OdooUnitFixerModal({
                                   <span className="text-xs text-slate-600 font-normal">
                                     (Carton Size: {item.quantityPerCarton})
                                   </span>
+                                </div>
+                              ) : sortMode === "by_odoo" ? (
+                                <div className="flex items-center gap-2 font-bold text-slate-900 text-sm flex-wrap">
+                                  <ArrowUpDown className="h-4 w-4 text-emerald-600 flex-shrink-0" />
+                                  <span>ترتيب تسلسل أودو / Odoo Sequence Order</span>
+                                  <Badge className="bg-emerald-600 text-white text-[11px]">
+                                    {groupItems.length} أصناف / Lines
+                                  </Badge>
                                 </div>
                               ) : (
                                 <div className="flex items-center gap-2 font-bold text-slate-900 text-sm flex-wrap">
@@ -1682,6 +1712,8 @@ export function OdooUnitFixerModal({
                                     )}
                                     {sortMode === "by_product"
                                       ? `تحديث للفروع (${groupPendingCount}) / Update All`
+                                      : sortMode === "by_odoo"
+                                      ? `تحديث الكل (${groupPendingCount}) / Update All`
                                       : `تحديث الفاتورة (${groupPendingCount}) / Update Invoice`}
                                   </Button>
                                 )}
@@ -1775,7 +1807,8 @@ export function OdooUnitFixerModal({
                           <div className="flex flex-col items-center gap-1">
                             <Input
                               type="number"
-                              min={1}
+                              step="any"
+                              min={0}
                               value={item.quantityPerCarton}
                               onChange={(e) =>
                                 handleUpdateQtyPerCarton(

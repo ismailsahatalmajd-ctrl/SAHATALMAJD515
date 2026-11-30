@@ -16,6 +16,7 @@ export interface OdooPickingListColumnSettings {
   showActual: boolean
   showPick: boolean
   showCheck: boolean
+  sortByOdoo?: boolean
 }
 
 export const DEFAULT_ODOO_PICKING_COLUMNS: OdooPickingListColumnSettings = {
@@ -31,6 +32,7 @@ export const DEFAULT_ODOO_PICKING_COLUMNS: OdooPickingListColumnSettings = {
   showActual: true,
   showPick: true,
   showCheck: true,
+  sortByOdoo: false,
 }
 
 export async function generateOdooPickingListPDF(
@@ -187,11 +189,17 @@ export async function generateOdooPickingListPDF(
     })
   )
 
-  // Sort products in Matrix mode exactly like /issues Matrix:
-  // 1. Unshared products first, shared products second
-  // 2. Minimum product count of requesting branches ascending
-  // 3. Item number / code ascending
-  if (isMatrix) {
+  // Sort products:
+  // If sortByOdoo is active, strictly preserve Odoo line appearance sequence
+  // Otherwise in Matrix mode sort: 1. Unshared first, 2. Min branch count, 3. Item number / code
+  if (cols.sortByOdoo) {
+    enrichedLines.sort((a: any, b: any) => {
+      const idxA = a.odooIndex !== undefined ? a.odooIndex : 999999
+      const idxB = b.odooIndex !== undefined ? b.odooIndex : 999999
+      if (idxA !== idxB) return idxA - idxB
+      return (a.itemNumber || a.code || "").localeCompare(b.itemNumber || b.code || "", undefined, { numeric: true })
+    })
+  } else if (isMatrix) {
     enrichedLines.sort((a: any, b: any) => {
       const aBranches = Object.keys(a.branchQuantities || {})
       const bBranches = Object.keys(b.branchQuantities || {})

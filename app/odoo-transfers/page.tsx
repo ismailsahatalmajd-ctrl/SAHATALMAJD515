@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState, useRef, useMemo } from "react"
-import { Loader2, RefreshCw, ArrowRightLeft, ServerCrash, Eye, Printer, Plus, Trash2, Edit, CheckCircle, XCircle, ChevronDown, Search, Download, Settings2, Calculator, ShoppingCart, Flame, PackageCheck, X } from "lucide-react"
+import { Loader2, RefreshCw, ArrowRightLeft, ArrowUpDown, ServerCrash, Eye, Printer, Plus, Trash2, Edit, CheckCircle, XCircle, ChevronDown, Search, Download, Settings2, Calculator, ShoppingCart, Flame, PackageCheck, X } from "lucide-react"
 import { useToast } from "@/hooks/use-toast"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -71,6 +71,7 @@ interface Category {
 interface ReplenishmentType {
     id: number;
     display_name: string;
+    name?: string;
 }
 
 interface Product {
@@ -562,7 +563,7 @@ export default function OdooTransfersPage() {
         const data = await res.json();
         
         if (data.success && data.lines) {
-            data.lines.forEach((line: any) => {
+            data.lines.forEach((line: any, idx: number) => {
                 const lineName = line.product_id ? line.product_id[1] : (line.description || '');
                 const matchCode = lineName.match(/^\[(.*?)\]/);
                 const code = matchCode ? matchCode[1].trim() : '';
@@ -602,7 +603,8 @@ export default function OdooTransfersPage() {
                         list_price: line.list_price || 0,
                         price_unit: line.price_unit || 0,
                         orderCount: 1,
-                        branchQuantities: { [branchName]: line.quantity }
+                        branchQuantities: { [branchName]: line.quantity },
+                        odooIndex: idx
                     });
                 }
             });
@@ -1679,6 +1681,23 @@ export default function OdooTransfersPage() {
                             </div>
                         </div>
 
+                        {/* خيار ترتيب المنتجات حسب الأودو */}
+                        <div className="p-3 bg-gradient-to-r from-blue-50/90 to-indigo-50/90 border border-blue-200 rounded-lg flex items-center justify-between shadow-sm">
+                            <div className="flex items-center gap-2.5">
+                                <div className="h-8 w-8 rounded-full bg-blue-600 text-white flex items-center justify-center flex-shrink-0">
+                                    <ArrowUpDown className="h-4 w-4" />
+                                </div>
+                                <div>
+                                    <span className="text-xs font-bold text-blue-950 block">ترتيب المنتجات حسب الأودو (Sort by Odoo)</span>
+                                    <span className="text-[11px] text-blue-700">ترتيب الأصناف في الفاتورة حسب تسلسل ظهورها في أودو</span>
+                                </div>
+                            </div>
+                            <Switch
+                                checked={!!pickingColumns.sortByOdoo}
+                                onCheckedChange={(checked) => updatePickingColumn('sortByOdoo' as any, checked)}
+                            />
+                        </div>
+
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border rounded-lg p-3 bg-slate-50/50">
                             {[
                                 { key: 'showImage', label: 'صورة المنتج (Image)' },
@@ -1837,7 +1856,7 @@ export default function OdooTransfersPage() {
                 onClose={() => setIsCreatorOpen(false)}
                 mode={creatorMode}
                 categories={categories}
-                replenishmentTypes={replenishmentTypes}
+                replenishmentTypes={replenishmentTypes.map(r => ({ id: r.id, display_name: r.display_name, name: r.name || r.display_name }))}
                 onSuccess={() => fetchTransfers()}
             />
 

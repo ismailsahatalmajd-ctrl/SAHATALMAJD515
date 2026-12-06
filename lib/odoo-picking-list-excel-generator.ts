@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
 import { db } from "@/lib/db";
+import { cleanDecimal, safePackSize } from "@/lib/odoo-uom-utils";
 
 export async function generateOdooPickingListExcel(aggregatedLines: any[], title: string = "قائمة تجميع - Picking List") {
   try {
@@ -24,7 +25,7 @@ export async function generateOdooPickingListExcel(aggregatedLines: any[], title
 
         if (websiteProduct) {
           warehouseUnit = websiteProduct.unit || "";
-          quantityPerCarton = Number(websiteProduct.quantityPerCarton) > 0 ? Number(websiteProduct.quantityPerCarton) : 1;
+          quantityPerCarton = safePackSize(websiteProduct.quantityPerCarton);
           warehouseQty = line.quantity / quantityPerCarton;
           
           if (websiteProduct.category) {
@@ -34,21 +35,21 @@ export async function generateOdooPickingListExcel(aggregatedLines: any[], title
         }
       } catch (e) {}
 
-      // Authoritative Price from Odoo (standard_price = cost per Odoo unit, list_price = sale price)
+      // Authoritative Price from Odoo (standard_price = cost per Odoo base unit, list_price = sale price)
       // Note: Never read price from website db.products per user instructions
       const odooPrice = Number(line.odooPrice ?? line.standard_price ?? line.price_unit ?? line.list_price ?? 0);
 
-      warehouseQty = Number.isInteger(warehouseQty) ? warehouseQty : Number(warehouseQty.toFixed(2));
-      const odooQty = Number.isInteger(line.quantity) ? line.quantity : Number(line.quantity.toFixed(2));
+      warehouseQty = cleanDecimal(warehouseQty, 4);
+      const odooQty = cleanDecimal(line.quantity, 4);
       
-      // Price per individual Odoo unit (piece, kg, etc.) from Odoo
+      // Price per individual Odoo base unit (piece, kg, L, etc.) from Odoo
       const piecePrice = odooPrice;
       
-      // Carton price computed from Odoo unit price * quantityPerCarton
-      const cartonPrice = quantityPerCarton > 1 ? Number((odooPrice * quantityPerCarton).toFixed(2)) : odooPrice;
+      // Carton/warehouse-unit price computed from Odoo base unit price * quantityPerCarton (supports < 1 decimals too!)
+      const cartonPrice = quantityPerCarton !== 1 ? cleanDecimal(odooPrice * quantityPerCarton, 4) : odooPrice;
       
       // Accurate total value calculated from Odoo price: odooQty * odooPrice (which equals warehouseQty * cartonPrice)
-      const totalValue = Number((odooQty * odooPrice).toFixed(2));
+      const totalValue = cleanDecimal(odooQty * odooPrice, 2);
 
       return { 
         ...line, 
@@ -118,7 +119,9 @@ export async function generateOdooPickingListExcel(aggregatedLines: any[], title
         codeCell.numFmt = "@";
         row.getCell("orderCount").font = { bold: true };
         row.getCell("odooQty").font = { bold: true, color: { argb: "FFB91C1C" } };
+        row.getCell("odooQty").numFmt = "#,##0.####";
         row.getCell("warehouseQty").font = { bold: true, color: { argb: "FF1D4ED8" } };
+        row.getCell("warehouseQty").numFmt = "#,##0.####";
         row.getCell("piecePrice").font = { color: { argb: "FF475569" } };
         row.getCell("piecePrice").numFmt = "#,##0.00##";
         row.getCell("cartonPrice").font = { bold: true, color: { argb: "FF0F172A" } };

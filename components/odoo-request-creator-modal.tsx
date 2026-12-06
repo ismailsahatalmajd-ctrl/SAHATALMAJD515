@@ -43,6 +43,12 @@ import {
   generateOdooPurchaseRequestsPDF,
   type PurchaseRequestPrintItem,
 } from "@/lib/odoo-purchase-request-pdf-generator"
+import {
+  cleanDecimal,
+  formatDecimal,
+  safePackSize,
+  type OdooAvailableUom,
+} from "@/lib/odoo-uom-utils"
 
 export type OdooRequestCreateMode =
   | "shafa_transfer"
@@ -66,6 +72,7 @@ interface OdooCatalogProduct {
   display_name: string
   default_code: string
   uom_id: [number, string] | false
+  available_uoms?: OdooAvailableUom[]
   cleanEnglishName: string
 }
 
@@ -76,7 +83,10 @@ interface CreatorLineItem {
   odooProductId: number
   productCode: string
   productName: string
+  odooUomId?: number
   odooUnit: string
+  odooUomFactor: number
+  availableUoms: OdooAvailableUom[]
   warehouseUnit: string
   websiteProductId?: string
   originalQuantityPerCarton: number
@@ -109,19 +119,19 @@ function extractCleanEnglishName(rawName: string): string {
   return name || rawName
 }
 
-function isBrokenCarton(qty: number, qtyPerCarton: number): boolean {
-  const factor = Number(qtyPerCarton) || 1
-  if (factor <= 1) return false
-  if (qty <= 0) return true
-  const ratio = qty / factor
+function isBrokenCarton(baseQty: number, qtyPerCarton: number): boolean {
+  const factor = safePackSize(qtyPerCarton)
+  if (factor === 1) return false
+  if (baseQty <= 0) return true
+  const ratio = baseQty / factor
   return Math.abs(ratio - Math.round(ratio)) > 0.001
 }
 
-function roundUpToFullCarton(qty: number, qtyPerCarton: number): number {
-  const factor = Math.max(1, Number(qtyPerCarton) || 1)
-  if (factor <= 1) return Math.max(1, Math.round(qty))
-  const cartons = Math.max(1, Math.ceil(qty / factor))
-  return cartons * factor
+function roundUpToFullCarton(baseQty: number, qtyPerCarton: number): number {
+  const factor = safePackSize(qtyPerCarton)
+  if (factor === 1) return Math.max(1, Math.ceil(baseQty))
+  const cartons = Math.max(1, Math.ceil(baseQty / factor))
+  return cleanDecimal(cartons * factor, 4)
 }
 
 function CatalogProductPickerPopover({
@@ -210,7 +220,7 @@ function CatalogProductPickerPopover({
                     (websiteProductsMap[code] ||
                       websiteProductsMap[code.toLowerCase()])) ||
                   undefined
-                const cartonSize = Math.max(1, Number(wp?.quantityPerCarton) || 1)
+                const cartonSize = safePackSize(wp?.quantityPerCarton)
                 const uomName = Array.isArray(prod.uom_id) ? prod.uom_id[1] : "Units"
 
                 return (
@@ -322,6 +332,7 @@ export function OdooRequestCreatorModal({
           display_name: String(p.display_name || ""),
           default_code: p.default_code ? String(p.default_code).trim() : "",
           uom_id: Array.isArray(p.uom_id) ? p.uom_id : false,
+          available_uoms: Array.isArray(p.available_uoms) ? p.available_uoms : [],
           cleanEnglishName: extractCleanEnglishName(p.name || p.display_name || ""),
         }))
         setCatalogProducts(mapped)
@@ -396,8 +407,15 @@ export function OdooRequestCreatorModal({
       (code &&
         (websiteProductsMap[code] || websiteProductsMap[code.toLowerCase()])) ||
       undefined
-    const factor = Math.max(1, Number(wp?.quantityPerCarton) || 1)
+    const factor = safePackSize(wp?.quantityPerCarton)
     const uomName = Array.isArray(prod.uom_id) ? prod.uom_id[1] : "Units"
+    const uomId = Array.isArray(prod.uom_id) ? Number(prod.uom_id[0]) : undefined
+    const availableUoms: OdooAvailableUom[] =
+      Array.isArray(prod.available_uoms) && prod.available_uoms.length > 0
+        ? prod.available_uoms
+        : uomId
+        ? [{ id: uomId, name: uomName, factor_to_base: 1, is_base: true }]
+        : []
 
     let groupIdx = targetGroupIndex
     if (groupIdx === undefined) {
@@ -417,12 +435,15 @@ export function OdooRequestCreatorModal({
       odooProductId: prod.id,
       productCode: code,
       productName: prod.cleanEnglishName,
+      odooUomId: uomId,
       odooUnit: uomName,
+      odooUomFactor: 1,
+      availableUoms,
       warehouseUnit: wp?.unit || "Carton",
       websiteProductId: wp?.id,
       originalQuantityPerCarton: factor,
       quantityPerCarton: factor,
-      odooQty: factor, // Default to 1 full carton
+      odooQty: factor, // Default to 1 full carton in base unit
     }
 
     setLines((prev) => [...prev, newItem])
@@ -435,27 +456,60 @@ export function OdooRequestCreatorModal({
       (code &&
         (websiteProductsMap[code] || websiteProductsMap[code.toLowerCase()])) ||
       undefined
-    const factor = Math.max(1, Number(wp?.quantityPerCarton) || 1)
+    const factor = safePackSize(wp?.quantityPerCarton)
     const uomName = Array.isArray(prod.uom_id) ? prod.uom_id[1] : "Units"
+    const uomId = Array.isArray(prod.uom_id) ? Number(prod.uom_id[0]) : undefined
+    const availableUoms: OdooAvailableUom[] =
+      Array.isArray(prod.available_uoms) && prod.available_uoms.length > 0
+        ? prod.available_uoms
+        : uomId
+        ? [{ id: uomId, name: uomName, factor_to_base: 1, is_base: true }]
+        : []
 
     setLines((prev) =>
       prev.map((item) => {
         if (item.rowKey !== rowKey) return item
+        const oldBaseQty = item.odooQty * (item.odooUomFactor || 1)
         const cartons = Math.max(
           1,
-          Math.round(item.odooQty / Math.max(1, item.quantityPerCarton))
+          Math.round(oldBaseQty / safePackSize(item.quantityPerCarton))
         )
         return {
           ...item,
           odooProductId: prod.id,
           productCode: code,
           productName: prod.cleanEnglishName,
+          odooUomId: uomId,
           odooUnit: uomName,
+          odooUomFactor: 1,
+          availableUoms,
           warehouseUnit: wp?.unit || "Carton",
           websiteProductId: wp?.id,
           originalQuantityPerCarton: factor,
           quantityPerCarton: factor,
-          odooQty: cartons * factor,
+          odooQty: cleanDecimal(cartons * factor, 4),
+          createdPrNumber: undefined,
+        }
+      })
+    )
+    setHasSavedToOdoo(false)
+  }
+
+  const handleChangeRowUom = (rowKey: string, newUomId: number) => {
+    setLines((prev) =>
+      prev.map((item) => {
+        if (item.rowKey !== rowKey) return item
+        const targetUom = item.availableUoms.find((u) => u.id === newUomId)
+        if (!targetUom) return item
+        const currentBaseQty = item.odooQty * (item.odooUomFactor || 1)
+        const nextFactor = targetUom.factor_to_base > 0 ? targetUom.factor_to_base : 1
+        const nextQty = cleanDecimal(currentBaseQty / nextFactor, 4)
+        return {
+          ...item,
+          odooUomId: targetUom.id,
+          odooUnit: targetUom.name,
+          odooUomFactor: nextFactor,
+          odooQty: nextQty,
           createdPrNumber: undefined,
         }
       })
@@ -464,21 +518,24 @@ export function OdooRequestCreatorModal({
   }
 
   const handleUpdateRowCartonSize = (rowKey: string, productCode: string, newFactor: number) => {
-    const factor = Math.max(1, Number(newFactor) || 1)
+    const factor = safePackSize(newFactor)
     setLines((prev) =>
       prev.map((item) => {
         const isMatch = productCode
           ? item.productCode === productCode
           : item.rowKey === rowKey
         if (!isMatch) return item
+        const oldBaseQty = item.odooQty * (item.odooUomFactor || 1)
         const cartons = Math.max(
           1,
-          Math.round(item.odooQty / Math.max(1, item.quantityPerCarton))
+          Math.round(oldBaseQty / safePackSize(item.quantityPerCarton))
         )
+        const newBaseQty = cartons * factor
+        const uomFactor = item.odooUomFactor > 0 ? item.odooUomFactor : 1
         return {
           ...item,
           quantityPerCarton: factor,
-          odooQty: cartons * factor,
+          odooQty: cleanDecimal(newBaseQty / uomFactor, 4),
           createdPrNumber: undefined,
         }
       })
@@ -491,10 +548,11 @@ export function OdooRequestCreatorModal({
     setLines((prev) =>
       prev.map((item) => {
         if (item.rowKey !== rowKey) return item
-        const factor = Math.max(1, Number(item.quantityPerCarton) || 1)
+        const factor = safePackSize(item.quantityPerCarton)
+        const uomFactor = item.odooUomFactor > 0 ? item.odooUomFactor : 1
         return {
           ...item,
-          odooQty: Number((safeCartons * factor).toFixed(2)),
+          odooQty: cleanDecimal((safeCartons * factor) / uomFactor, 4),
           createdPrNumber: undefined,
         }
       })
@@ -636,6 +694,7 @@ export function OdooRequestCreatorModal({
             lines: groupItems.map((gi) => ({
               productId: gi.odooProductId,
               quantity: gi.odooQty,
+              uomId: gi.odooUomId,
             })),
           })
         )
@@ -693,6 +752,7 @@ export function OdooRequestCreatorModal({
             lines: lines.map((l) => ({
               productId: l.odooProductId,
               quantity: l.odooQty,
+              uomId: l.odooUomId,
             })),
           }),
         })
@@ -723,21 +783,23 @@ export function OdooRequestCreatorModal({
     if (lines.length === 0) return
     const nowStr = new Date().toLocaleString("en-GB")
     const sorted = [...lines].sort((a, b) => a.prGroupIndex - b.prGroupIndex)
-    const printItems: PurchaseRequestPrintItem[] = sorted.map((item) => ({
-      prNumber: item.createdPrNumber || `PR-Group #${item.prGroupIndex} (Draft)`,
-      requestDate: item.createdDate || nowStr,
-      requestStatus: item.createdStatus || "new",
-      vendorNote: item.vendorNote,
-      productCode: item.productCode,
-      productName: item.productName,
-      odooQty: item.odooQty,
-      odooUnit: item.odooUnit,
-      quantityPerCarton: item.quantityPerCarton,
-      warehouseQty: Number(
-        (item.odooQty / Math.max(1, item.quantityPerCarton)).toFixed(2)
-      ),
-      warehouseUnit: item.warehouseUnit,
-    }))
+    const printItems: PurchaseRequestPrintItem[] = sorted.map((item) => {
+      const baseQty = cleanDecimal(item.odooQty * (item.odooUomFactor || 1), 6)
+      return {
+        prNumber: item.createdPrNumber || `PR-Group #${item.prGroupIndex} (Draft)`,
+        requestDate: item.createdDate || nowStr,
+        requestStatus: item.createdStatus || "new",
+        vendorNote: item.vendorNote,
+        productCode: item.productCode,
+        productName: item.productName,
+        odooQty: cleanDecimal(item.odooQty, 4),
+        odooUnit: item.odooUnit,
+        baseQty,
+        quantityPerCarton: item.quantityPerCarton,
+        warehouseQty: cleanDecimal(baseQty / safePackSize(item.quantityPerCarton), 4),
+        warehouseUnit: item.warehouseUnit,
+      }
+    })
 
     await generateOdooPurchaseRequestsPDF(
       printItems,
@@ -1040,14 +1102,16 @@ export function OdooRequestCreatorModal({
                         websiteProductsMap[item.productCode.toLowerCase()])) ||
                     undefined
 
-                  const cartons =
-                    item.quantityPerCarton > 0
-                      ? Number(
-                          (item.odooQty / item.quantityPerCarton).toFixed(2)
-                        )
-                      : item.odooQty
+                  const itemBaseQty = cleanDecimal(
+                    item.odooQty * (item.odooUomFactor || 1),
+                    6
+                  )
+                  const cartons = cleanDecimal(
+                    itemBaseQty / safePackSize(item.quantityPerCarton),
+                    4
+                  )
                   const broken = isBrokenCarton(
-                    item.odooQty,
+                    itemBaseQty,
                     item.quantityPerCarton
                   )
 
@@ -1210,7 +1274,8 @@ export function OdooRequestCreatorModal({
                       <td className="p-2.5 text-center align-middle">
                         <Input
                           type="number"
-                          min={1}
+                          step="any"
+                          min={0.001}
                           value={item.quantityPerCarton}
                           onChange={(e) =>
                             handleUpdateRowCartonSize(
@@ -1234,7 +1299,7 @@ export function OdooRequestCreatorModal({
                             onClick={() =>
                               handleUpdateRowCartons(
                                 item.rowKey,
-                                Math.max(1, Math.floor(cartons) - 1)
+                                Math.max(0, cleanDecimal(cartons - 1, 4))
                               )
                             }
                           >
@@ -1242,8 +1307,8 @@ export function OdooRequestCreatorModal({
                           </Button>
                           <Input
                             type="number"
-                            min={0.1}
-                            step="1"
+                            min={0}
+                            step="any"
                             value={cartons}
                             onChange={(e) =>
                               handleUpdateRowCartons(
@@ -1251,7 +1316,7 @@ export function OdooRequestCreatorModal({
                                 parseFloat(e.target.value)
                               )
                             }
-                            className={`w-16 h-8 text-center font-bold text-xs bg-white ${
+                            className={`w-20 h-8 text-center font-bold text-xs bg-white ${
                               !Number.isInteger(cartons)
                                 ? "border-red-400 text-red-700"
                                 : "border-blue-300 text-blue-800"
@@ -1265,7 +1330,7 @@ export function OdooRequestCreatorModal({
                             onClick={() =>
                               handleUpdateRowCartons(
                                 item.rowKey,
-                                Math.floor(cartons) + 1
+                                cleanDecimal(cartons + 1, 4)
                               )
                             }
                           >
@@ -1277,12 +1342,13 @@ export function OdooRequestCreatorModal({
                         </span>
                       </td>
 
-                      {/* Odoo Quantity (Pieces / Base Unit) */}
+                      {/* Odoo Quantity & UoM Selector (Supports Multi-UoM) */}
                       <td className="p-2.5 text-center align-middle bg-emerald-50/30">
                         <div className="flex flex-col items-center gap-1">
                           <Input
                             type="number"
-                            min={1}
+                            step="any"
+                            min={0}
                             value={item.odooQty}
                             onChange={(e) =>
                               handleUpdateRowOdooQty(
@@ -1292,21 +1358,49 @@ export function OdooRequestCreatorModal({
                             }
                             className="w-24 h-8 text-center font-bold text-sm bg-white border-emerald-400 text-emerald-900"
                           />
-                          <span className="text-[10px] text-emerald-700 font-semibold">
-                            {item.odooUnit}
-                          </span>
-                          {broken && item.quantityPerCarton > 1 && (
+                          {item.availableUoms && item.availableUoms.length > 1 ? (
+                            <select
+                              value={item.odooUomId || ""}
+                              onChange={(e) =>
+                                handleChangeRowUom(item.rowKey, Number(e.target.value))
+                              }
+                              className="text-[10px] font-bold text-emerald-800 bg-white border border-emerald-300 rounded px-1.5 py-0.5 max-w-[140px]"
+                              dir="ltr"
+                            >
+                              {item.availableUoms.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {u.name}
+                                  {!u.is_base && u.factor_to_base !== 1
+                                    ? ` (×${formatDecimal(u.factor_to_base, 4)})`
+                                    : ""}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="text-[10px] text-emerald-700 font-semibold">
+                              {item.odooUnit}
+                            </span>
+                          )}
+                          {item.odooUomFactor !== 1 && (
+                            <span className="text-[9px] text-purple-700 font-semibold" dir="ltr">
+                              = {formatDecimal(itemBaseQty, 4)}{" "}
+                              {item.availableUoms.find((u) => u.is_base)?.name || ""}
+                            </span>
+                          )}
+                          {broken && item.quantityPerCarton !== 1 && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                const fixedBase = roundUpToFullCarton(
+                                  itemBaseQty,
+                                  item.quantityPerCarton
+                                )
+                                const uFactor = item.odooUomFactor > 0 ? item.odooUomFactor : 1
                                 handleUpdateRowOdooQty(
                                   item.rowKey,
-                                  roundUpToFullCarton(
-                                    item.odooQty,
-                                    item.quantityPerCarton
-                                  )
+                                  cleanDecimal(fixedBase / uFactor, 4)
                                 )
-                              }
+                              }}
                               className="text-[10px] text-red-600 underline font-bold"
                             >
                               تصحيح إلى{" "}

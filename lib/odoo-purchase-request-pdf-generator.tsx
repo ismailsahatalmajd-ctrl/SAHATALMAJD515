@@ -1,6 +1,7 @@
 import { getInvoiceSettings } from "@/lib/invoice-settings-store"
 import { db } from "@/lib/db"
 import { getSafeImageSrc } from "@/lib/utils"
+import { cleanDecimal, safePackSize } from "@/lib/odoo-uom-utils"
 
 export interface PurchaseRequestPrintItem {
   prNumber: string
@@ -11,6 +12,8 @@ export interface PurchaseRequestPrintItem {
   productName: string
   odooQty: number
   odooUnit: string
+  baseQty?: number
+  baseUnit?: string
   quantityPerCarton?: number
   warehouseQty?: number
   warehouseUnit?: string
@@ -87,10 +90,7 @@ export async function generateOdooPurchaseRequestsPDF(
           if (websiteProduct) {
             if (!warehouseUnit) warehouseUnit = websiteProduct.unit || "Carton"
             if (!item.quantityPerCarton) {
-              quantityPerCarton = Math.max(
-                1,
-                Number(websiteProduct.quantityPerCarton) || 1
-              )
+              quantityPerCarton = safePackSize(websiteProduct.quantityPerCarton)
             }
             if (!imageUrl) {
               if (websiteProduct.image === "DB_IMAGE") {
@@ -123,19 +123,20 @@ export async function generateOdooPurchaseRequestsPDF(
       } catch (e) {}
 
       if (!warehouseUnit) warehouseUnit = "كرتون / Carton"
+      const effectiveBaseQty = item.baseQty !== undefined ? Number(item.baseQty) : odooQty
       const warehouseQty =
         item.warehouseQty !== undefined
-          ? item.warehouseQty
-          : Number((odooQty / Math.max(1, quantityPerCarton)).toFixed(2))
+          ? cleanDecimal(item.warehouseQty, 4)
+          : cleanDecimal(effectiveBaseQty / safePackSize(quantityPerCarton), 4)
 
       return {
         ...item,
         productName: extractCleanEnglishName(item.productName),
         imageUrl,
         warehouseUnit,
-        quantityPerCarton,
+        quantityPerCarton: safePackSize(quantityPerCarton),
         warehouseQty,
-        odooQty: Number.isInteger(odooQty) ? odooQty : Number(odooQty.toFixed(2)),
+        odooQty: cleanDecimal(odooQty, 4),
       }
     })
   )

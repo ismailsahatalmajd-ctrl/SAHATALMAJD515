@@ -23,6 +23,14 @@ import { OdooUnitFixerModal } from "@/components/odoo-unit-fixer-modal"
 import { OdooRequestCreatorModal, type OdooRequestCreateMode } from "@/components/odoo-request-creator-modal"
 import { OdooPOReceiptsModal } from "@/components/odoo-po-receipts-modal"
 import { fetchOdooApi } from "@/lib/odoo-client"
+import {
+    cleanDecimal,
+    formatDecimal,
+    getLineBaseQuantity,
+    getLineBaseUomName,
+    getLineOriginalUomName,
+    safePackSize,
+} from "@/lib/odoo-uom-utils"
 import { useAuth } from "@/components/auth-provider"
 import Link from "next/link"
 
@@ -113,17 +121,19 @@ const OdooTransferLineRow = ({
 }) => {
     const odooProduct = useMemo(() => products.find(p => p.id.toString() === line.productId), [products, line.productId]);
     const odooCode = odooProduct?.default_code;
-    const odooUnit = odooProduct?.uom_id?.[1] || '';
+    const odooUnit = line.uomName || odooProduct?.uom_id?.[1] || '';
+    const uomConvFactor = Number(line.uomConversionFactor) > 0 ? Number(line.uomConversionFactor) : 1;
 
     const websiteProduct = useLiveQuery(
         () => odooCode ? db.products.where('productCode').equals(odooCode).first() : undefined,
         [odooCode]
     );
 
-    const quantityPerCarton = websiteProduct?.quantityPerCarton || 1;
-    const rawQty = (line.quantity || 0) / quantityPerCarton;
-    const warehouseQty = Number.isInteger(rawQty) ? rawQty : Number(rawQty.toFixed(2));
-    const isBrokenCarton = quantityPerCarton > 1 && !Number.isInteger(rawQty);
+    const quantityPerCarton = safePackSize(websiteProduct?.quantityPerCarton);
+    const effectiveBaseQty = cleanDecimal((Number(line.quantity) || 0) * uomConvFactor, 6);
+    const rawQty = effectiveBaseQty / quantityPerCarton;
+    const warehouseQty = cleanDecimal(rawQty, 4);
+    const isBrokenCarton = quantityPerCarton !== 1 && Math.abs(rawQty - Math.round(rawQty)) > 0.001;
 
     return (
         <div className="flex items-center gap-2 w-full" dir="rtl">
@@ -141,11 +151,12 @@ const OdooTransferLineRow = ({
                     variant="outline"
                     onClick={() => {
                         if (isBrokenCarton) {
-                            const fixedQty = Math.max(1, Math.ceil(rawQty)) * quantityPerCarton;
+                            const fixedBaseQty = Math.max(1, Math.ceil(rawQty)) * quantityPerCarton;
+                            const fixedQty = cleanDecimal(fixedBaseQty / uomConvFactor, 4);
                             updateLine(index, 'quantity', fixedQty);
                         }
                     }}
-                    title={isBrokenCarton ? `كسر كرتون (الشد = ${quantityPerCarton}). اضغط للتصحيح التلقائي إلى ${Math.max(1, Math.ceil(rawQty)) * quantityPerCarton}` : `شد الكرتون: ${quantityPerCarton}`}
+                    title={isBrokenCarton ? `كسر كرتون (الشد = ${quantityPerCarton}). اضغط للتصحيح التلقائي إلى ${cleanDecimal((Math.max(1, Math.ceil(rawQty)) * quantityPerCarton) / uomConvFactor, 4)}` : `شد الكرتون: ${quantityPerCarton}`}
                     className={`w-full justify-center py-1.5 text-[0.65rem] leading-tight font-bold line-clamp-2 min-h-[34px] flex items-center gap-1 ${
                         isBrokenCarton
                             ? 'text-red-700 bg-red-50 border-red-300 cursor-pointer hover:bg-red-100'
@@ -158,7 +169,8 @@ const OdooTransferLineRow = ({
             <div className="w-20">
                 <input 
                     type="number" 
-                    min="1"
+                    step="any"
+                    min="0"
                     className={`w-full p-2 border rounded-md text-center ${line.originalQuantity !== undefined && line.quantity !== line.originalQuantity ? 'border-orange-500 text-orange-600 font-bold outline-orange-500' : ''}`}
                     value={line.quantity}
                     onChange={(e) => updateLine(index, 'quantity', parseFloat(e.target.value))}
@@ -568,7 +580,15 @@ export default function OdooTransfersPage() {
                 const matchCode = lineName.match(/^\[(.*?)\]/);
                 const code = matchCode ? matchCode[1].trim() : '';
                 const name = lineName.replace(/^\[.*?\]\s*/, '').trim();
-                const uom = line.product_uom_id ? line.product_uom_id[1] : '';
+                const baseUom = getLineBaseUomName(line);
+                const origUom = getLineOriginalUomName(line);
+                const rawQty = Number(line.quantity) || 0;
+                const baseQty = getLineBaseQuantity(line);
+                const convFactor = Number(line.uom_conversion_factor) || 1;
+                const uomNote =
+                    convFactor !== 1 || (origUom && baseUom && origUom !== baseUom)
+                        ? `${formatDecimal(rawQty, 4)} ${origUom} (= ${formatDecimal(baseQty, 4)} ${baseUom})`
+                        : '';
                 const reqId = Array.isArray(line.approval_request_id) ? line.approval_request_id[0] : line.approval_request_id;
                 const transfer = transfers.find(t => t.id === reqId || (t.product_line_ids && t.product_line_ids.includes(line.id)));
                 const branchName = getTransferBranchName(transfer);
@@ -580,9 +600,13 @@ export default function OdooTransfersPage() {
                 
                 if (allLinesMap.has(key)) {
                     const existing = allLinesMap.get(key);
-                    existing.quantity += line.quantity;
+                    existing.quantity = cleanDecimal(existing.quantity + baseQty, 6);
                     existing.orderCount += 1;
-                    existing.branchQuantities[branchName] = (existing.branchQuantities[branchName] || 0) + line.quantity;
+                    existing.branchQuantities[branchName] = cleanDecimal((existing.branchQuantities[branchName] || 0) + baseQty, 6);
+                    if (uomNote) {
+                        existing.originalUomNotes = existing.originalUomNotes || [];
+                        existing.originalUomNotes.push(uomNote);
+                    }
                     if ((!existing.odooPrice || existing.odooPrice === 0) && odooPrice > 0) {
                         existing.odooPrice = odooPrice;
                     }
@@ -596,14 +620,15 @@ export default function OdooTransfersPage() {
                     allLinesMap.set(key, {
                         code,
                         name,
-                        quantity: line.quantity,
-                        uom,
+                        quantity: baseQty,
+                        uom: baseUom,
+                        originalUomNotes: uomNote ? [uomNote] : [],
                         odooPrice,
                         standard_price: line.standard_price || 0,
                         list_price: line.list_price || 0,
                         price_unit: line.price_unit || 0,
                         orderCount: 1,
-                        branchQuantities: { [branchName]: line.quantity },
+                        branchQuantities: { [branchName]: baseQty },
                         odooIndex: idx
                     });
                 }
@@ -736,8 +761,10 @@ export default function OdooTransfersPage() {
                     requestStatus: tr?.request_status,
                     productCode: code,
                     productName: cleanName,
-                    odooQty: Number(l.quantity) || 0,
+                    odooQty: cleanDecimal(Number(l.quantity) || 0, 4),
                     odooUnit: Array.isArray(l.product_uom_id) ? l.product_uom_id[1] : 'Units',
+                    baseQty: getLineBaseQuantity(l),
+                    baseUnit: getLineBaseUomName(l),
                 }
             })
 
@@ -767,6 +794,9 @@ export default function OdooTransfersPage() {
                 lines: (linesRes.lines || []).map((l: any) => ({
                     productId: l.product_id ? l.product_id[0].toString() : '',
                     quantity: l.quantity,
+                    uomId: Array.isArray(l.product_uom_id) ? l.product_uom_id[0] : undefined,
+                    uomName: Array.isArray(l.product_uom_id) ? l.product_uom_id[1] : undefined,
+                    uomConversionFactor: Number(l.uom_conversion_factor) > 0 ? Number(l.uom_conversion_factor) : 1,
                     originalProductId: l.product_id ? l.product_id[0].toString() : '',
                     originalQuantity: l.quantity
                 }))

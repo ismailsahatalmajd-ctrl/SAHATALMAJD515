@@ -52,6 +52,12 @@ import { updateProduct } from "@/lib/storage"
 import { syncProduct } from "@/lib/sync-api"
 import { fetchOdooApi } from "@/lib/odoo-client"
 import { ProductImage } from "@/components/product-image"
+import {
+  cleanDecimal,
+  formatDecimal,
+  safePackSize,
+  type OdooAvailableUom,
+} from "@/lib/odoo-uom-utils"
 
 export interface OdooUnitFixerTransferInfo {
   id: number
@@ -66,6 +72,7 @@ interface OdooCatalogProduct {
   display_name: string
   default_code: string
   uom_id: [number, string] | false
+  available_uoms?: OdooAvailableUom[]
   cleanEnglishName: string
 }
 
@@ -80,8 +87,13 @@ interface FixerLineItem {
   productCode: string
   productName: string
   odooDisplayNameFull?: string
+  originalOdooUomId?: number
   odooUomId?: number
   odooUnit: string
+  originalUomFactor: number
+  odooUomFactor: number
+  baseUomName: string
+  availableUoms: OdooAvailableUom[]
   warehouseUnit: string
   websiteProductId?: string
   originalQuantityPerCarton: number
@@ -141,35 +153,42 @@ function extractCleanEnglishName(rawName: string): string {
 function computeSuggestedOdooQty(
   originalQty: number,
   qtyPerCarton: number,
-  rule: RoundingRule
+  rule: RoundingRule,
+  uomFactor: number = 1
 ): number {
-  const factor = (!isNaN(Number(qtyPerCarton)) && Number(qtyPerCarton) > 0) ? Number(qtyPerCarton) : 1
+  const factor = safePackSize(qtyPerCarton)
+  const uFactor = Number(uomFactor) > 0 ? Number(uomFactor) : 1
   const qty = Math.max(0, Number(originalQty) || 0)
   if (factor <= 0 || qty <= 0) return qty || 1
 
+  const baseQty = cleanDecimal(qty * uFactor, 6)
+
   if (rule === "multiply") {
-    return Math.max(1, Math.round(qty)) * factor
+    const targetBase = Math.max(1, Math.round(qty)) * factor
+    return cleanDecimal(targetBase / uFactor, 4)
   }
 
-  const remainder = qty % factor
-  if (Math.abs(remainder) < 0.0001 || Math.abs(remainder - factor) < 0.0001) {
-    return Math.round(qty)
+  const ratio = baseQty / factor
+  if (Math.abs(ratio - Math.round(ratio)) < 0.001) {
+    return cleanDecimal(qty, 4)
   }
 
   if (rule === "nearest") {
-    const cartons = Math.max(1, Math.round(qty / factor))
-    return cartons * factor
+    const cartons = Math.max(1, Math.round(ratio))
+    return cleanDecimal((cartons * factor) / uFactor, 4)
   }
 
-  const cartons = Math.max(1, Math.ceil(qty / factor))
-  return cartons * factor
+  const cartons = Math.max(1, Math.ceil(ratio))
+  return cleanDecimal((cartons * factor) / uFactor, 4)
 }
 
-function isBrokenCarton(qty: number, qtyPerCarton: number): boolean {
-  const factor = (!isNaN(Number(qtyPerCarton)) && Number(qtyPerCarton) > 0) ? Number(qtyPerCarton) : 1
-  if (factor <= 0) return false
+function isBrokenCarton(qty: number, qtyPerCarton: number, uomFactor: number = 1): boolean {
+  const factor = safePackSize(qtyPerCarton)
+  const uFactor = Number(uomFactor) > 0 ? Number(uomFactor) : 1
+  if (factor <= 0 || factor === 1) return false
   if (qty <= 0) return true
-  const ratio = qty / factor
+  const baseQty = cleanDecimal(qty * uFactor, 6)
+  const ratio = baseQty / factor
   return Math.abs(ratio - Math.round(ratio)) > 0.001
 }
 
@@ -262,7 +281,7 @@ function OdooProductSelectorPopover({
                     (websiteProductsMap[code] ||
                       websiteProductsMap[code.toLowerCase()])) ||
                   undefined
-                const cartonSize = Math.max(1, Number(wp?.quantityPerCarton) || 1)
+                const cartonSize = safePackSize(wp?.quantityPerCarton)
                 const uomName = Array.isArray(prod.uom_id) ? prod.uom_id[1] : "Units"
 
                 return (
@@ -376,6 +395,7 @@ export function OdooUnitFixerModal({
             display_name: String(p.display_name || ""),
             default_code: p.default_code ? String(p.default_code).trim() : "",
             uom_id: Array.isArray(p.uom_id) ? p.uom_id : false,
+            available_uoms: Array.isArray(p.available_uoms) ? p.available_uoms : [],
             cleanEnglishName: extractCleanEnglishName(rawName),
           }
         })
@@ -436,16 +456,27 @@ export function OdooUnitFixerModal({
         (codeMap[extractedCode] || codeMap[extractedCode.toLowerCase()])) ||
       undefined
 
-    const qtyPerCarton = Math.max(1, Number(wp?.quantityPerCarton) || 1)
-    const origQty = Number(l.quantity) || 0
-    const broken = isBrokenCarton(origQty, qtyPerCarton)
+    const qtyPerCarton = safePackSize(wp?.quantityPerCarton)
+    const origQty = cleanDecimal(Number(l.quantity) || 0, 4)
+    const uomFactor = Number(l.uom_conversion_factor) > 0 ? Number(l.uom_conversion_factor) : 1
+    const broken = isBrokenCarton(origQty, qtyPerCarton, uomFactor)
 
     const suggestedQty = broken
-      ? computeSuggestedOdooQty(origQty, qtyPerCarton, rule)
+      ? computeSuggestedOdooQty(origQty, qtyPerCarton, rule, uomFactor)
       : origQty
 
     const prodId = Array.isArray(l.product_id) ? Number(l.product_id[0]) : undefined
     const uomId = Array.isArray(l.product_uom_id) ? Number(l.product_uom_id[0]) : undefined
+    const uomName = Array.isArray(l.product_uom_id) ? String(l.product_uom_id[1]) : "Units"
+    const baseUomName = Array.isArray(l.base_uom_id) && l.base_uom_id[1]
+      ? String(l.base_uom_id[1])
+      : uomName
+    const availableUoms: OdooAvailableUom[] =
+      Array.isArray(l.available_uoms) && l.available_uoms.length > 0
+        ? l.available_uoms
+        : uomId
+        ? [{ id: uomId, name: uomName, factor_to_base: uomFactor, is_base: uomFactor === 1 }]
+        : []
 
     return {
       lineId: Number(l.id),
@@ -462,8 +493,13 @@ export function OdooUnitFixerModal({
       // IMPORTANT: Show English Name only (from Odoo), NOT Arabic from wp.productName
       productName: cleanEnglish,
       odooDisplayNameFull: lineName,
+      originalOdooUomId: uomId,
       odooUomId: uomId,
-      odooUnit: Array.isArray(l.product_uom_id) ? l.product_uom_id[1] : "Units",
+      odooUnit: uomName,
+      originalUomFactor: uomFactor,
+      odooUomFactor: uomFactor,
+      baseUomName,
+      availableUoms,
       warehouseUnit: wp?.unit || "Carton",
       websiteProductId: wp?.id,
       originalQuantityPerCarton: qtyPerCarton,
@@ -534,19 +570,25 @@ export function OdooUnitFixerModal({
       (code &&
         (websiteProductsMap[code] || websiteProductsMap[code.toLowerCase()])) ||
       undefined
-    const newFactor = Math.max(1, Number(wp?.quantityPerCarton) || 1)
+    const newFactor = safePackSize(wp?.quantityPerCarton)
     const newUomName = Array.isArray(newProd.uom_id) ? newProd.uom_id[1] : "Units"
     const newUomId = Array.isArray(newProd.uom_id) ? Number(newProd.uom_id[0]) : undefined
+    const newAvailableUoms: OdooAvailableUom[] =
+      Array.isArray(newProd.available_uoms) && newProd.available_uoms.length > 0
+        ? newProd.available_uoms
+        : newUomId
+        ? [{ id: newUomId, name: newUomName, factor_to_base: 1, is_base: true }]
+        : []
 
     setLines((prev) =>
       prev.map((item) => {
         if (item.lineId !== lineId) return item
-        // Preserve current carton count if >= 1, otherwise compute suggested
+        const currentBaseQty = item.newOdooQty * (item.odooUomFactor || 1)
         const currentCartons = Math.max(
           1,
-          Math.round(item.newOdooQty / Math.max(1, item.quantityPerCarton))
+          Math.round(currentBaseQty / safePackSize(item.quantityPerCarton))
         )
-        const nextOdooQty = currentCartons * newFactor
+        const nextOdooQty = cleanDecimal(currentCartons * newFactor, 4)
         return {
           ...item,
           odooProductId: newProd.id,
@@ -555,6 +597,9 @@ export function OdooUnitFixerModal({
           odooDisplayNameFull: newProd.display_name,
           odooUomId: newUomId,
           odooUnit: newUomName,
+          odooUomFactor: 1,
+          baseUomName: newUomName,
+          availableUoms: newAvailableUoms,
           warehouseUnit: wp?.unit || "Carton",
           websiteProductId: wp?.id,
           originalQuantityPerCarton: newFactor,
@@ -581,18 +626,25 @@ export function OdooUnitFixerModal({
       (code &&
         (websiteProductsMap[code] || websiteProductsMap[code.toLowerCase()])) ||
       undefined
-    const newFactor = Math.max(1, Number(wp?.quantityPerCarton) || 1)
+    const newFactor = safePackSize(wp?.quantityPerCarton)
     const newUomName = Array.isArray(newProd.uom_id) ? newProd.uom_id[1] : "Units"
     const newUomId = Array.isArray(newProd.uom_id) ? Number(newProd.uom_id[0]) : undefined
+    const newAvailableUoms: OdooAvailableUom[] =
+      Array.isArray(newProd.available_uoms) && newProd.available_uoms.length > 0
+        ? newProd.available_uoms
+        : newUomId
+        ? [{ id: newUomId, name: newUomName, factor_to_base: 1, is_base: true }]
+        : []
 
     setLines((prev) =>
       prev.map((item) => {
         if (!targetLineIds.has(item.lineId)) return item
+        const currentBaseQty = item.newOdooQty * (item.odooUomFactor || 1)
         const currentCartons = Math.max(
           1,
-          Math.round(item.newOdooQty / Math.max(1, item.quantityPerCarton))
+          Math.round(currentBaseQty / safePackSize(item.quantityPerCarton))
         )
-        const nextOdooQty = currentCartons * newFactor
+        const nextOdooQty = cleanDecimal(currentCartons * newFactor, 4)
         return {
           ...item,
           odooProductId: newProd.id,
@@ -601,6 +653,9 @@ export function OdooUnitFixerModal({
           odooDisplayNameFull: newProd.display_name,
           odooUomId: newUomId,
           odooUnit: newUomName,
+          odooUomFactor: 1,
+          baseUomName: newUomName,
+          availableUoms: newAvailableUoms,
           warehouseUnit: wp?.unit || "Carton",
           websiteProductId: wp?.id,
           originalQuantityPerCarton: newFactor,
@@ -614,6 +669,26 @@ export function OdooUnitFixerModal({
       title: "تم استبدال المنتج لكل الفروع / Product Replaced for All Branches",
       description: `${newProd.cleanEnglishName} (${groupItems.length} branches). اضغط تحديث لحفظ التغيير / Click Update to save.`,
     })
+  }
+
+  const handleChangeLineUom = (lineId: number, nextUomId: number) => {
+    setLines((prev) =>
+      prev.map((item) => {
+        if (item.lineId !== lineId) return item
+        const target = item.availableUoms.find((u) => u.id === nextUomId)
+        if (!target) return item
+        const currentBaseQty = item.newOdooQty * (item.odooUomFactor || 1)
+        const nextFactor = target.factor_to_base > 0 ? target.factor_to_base : 1
+        return {
+          ...item,
+          odooUomId: target.id,
+          odooUnit: target.name,
+          odooUomFactor: nextFactor,
+          newOdooQty: cleanDecimal(currentBaseQty / nextFactor, 4),
+          savedSuccess: false,
+        }
+      })
+    )
   }
 
   // Delete Single Product Line from a Branch
@@ -710,7 +785,7 @@ export function OdooUnitFixerModal({
       (code &&
         (websiteProductsMap[code] || websiteProductsMap[code.toLowerCase()])) ||
       undefined
-    const factor = Math.max(1, Number(wp?.quantityPerCarton) || 1)
+    const factor = safePackSize(wp?.quantityPerCarton)
     setAddCartonSize(factor)
     setAddCartonsCount(1)
     setAddOdooPieceQty(factor)
@@ -833,12 +908,13 @@ export function OdooUnitFixerModal({
     setRoundingRule(rule)
     setLines((prev) =>
       prev.map((item) => {
-        const broken = isBrokenCarton(item.originalOdooQty, item.quantityPerCarton)
+        const broken = isBrokenCarton(item.originalOdooQty, item.quantityPerCarton, item.odooUomFactor)
         if (!broken && rule !== "multiply") return item
         const nextQty = computeSuggestedOdooQty(
           item.originalOdooQty,
           item.quantityPerCarton,
-          rule
+          rule,
+          item.odooUomFactor
         )
         return {
           ...item,
@@ -874,8 +950,9 @@ export function OdooUnitFixerModal({
     setLines((prev) =>
       prev.map((item) => {
         if (item.lineId !== lineId) return item
-        const factor = Math.max(1, Number(item.quantityPerCarton) || 1)
-        const nextOdooQty = Number((safeCartons * factor).toFixed(2))
+        const factor = safePackSize(item.quantityPerCarton)
+        const uFactor = item.odooUomFactor > 0 ? item.odooUomFactor : 1
+        const nextOdooQty = cleanDecimal((safeCartons * factor) / uFactor, 4)
         return {
           ...item,
           newOdooQty: nextOdooQty,
@@ -890,7 +967,7 @@ export function OdooUnitFixerModal({
     fallbackLineId: number,
     newFactor: number
   ) => {
-    const factor = (!isNaN(Number(newFactor)) && Number(newFactor) > 0) ? Number(newFactor) : 1
+    const factor = safePackSize(newFactor)
     setLines((prev) =>
       prev.map((item) => {
         const isMatch = productCode
@@ -898,9 +975,9 @@ export function OdooUnitFixerModal({
           : item.lineId === fallbackLineId
         if (!isMatch) return item
 
-        const broken = isBrokenCarton(item.originalOdooQty, factor)
+        const broken = isBrokenCarton(item.originalOdooQty, factor, item.odooUomFactor)
         const suggested = broken
-          ? computeSuggestedOdooQty(item.originalOdooQty, factor, roundingRule)
+          ? computeSuggestedOdooQty(item.originalOdooQty, factor, roundingRule, item.odooUomFactor)
           : item.originalOdooQty
 
         return {
@@ -939,7 +1016,8 @@ export function OdooUnitFixerModal({
   const isItemModified = (item: FixerLineItem) =>
     item.newOdooQty !== item.originalOdooQty ||
     item.quantityPerCarton !== item.originalQuantityPerCarton ||
-    item.odooProductId !== item.originalOdooProductId
+    item.odooProductId !== item.originalOdooProductId ||
+    item.odooUomId !== item.originalOdooUomId
 
   const handleSaveSingleLine = async (item: FixerLineItem) => {
     if (item.newOdooQty <= 0) {
@@ -956,6 +1034,8 @@ export function OdooUnitFixerModal({
 
       const isProdChanged =
         item.odooProductId && item.odooProductId !== item.originalOdooProductId
+      const isUomChanged =
+        item.odooUomId && item.odooUomId !== item.originalOdooUomId
 
       const res = await fetchOdooApi("/api/odoo/transfers/batch-lines", {
         method: "PUT",
@@ -970,7 +1050,7 @@ export function OdooUnitFixerModal({
               newDescription: isProdChanged
                 ? item.odooDisplayNameFull || item.productName
                 : undefined,
-              newUomId: isProdChanged ? item.odooUomId : undefined,
+              newUomId: isProdChanged || isUomChanged ? item.odooUomId : undefined,
               quantity: item.newOdooQty,
             },
           ],
@@ -988,6 +1068,8 @@ export function OdooUnitFixerModal({
                 ...x,
                 originalOdooQty: item.newOdooQty,
                 originalOdooProductId: item.odooProductId,
+                originalOdooUomId: item.odooUomId,
+                originalUomFactor: item.odooUomFactor,
                 originalProductName: item.productName,
                 originalQuantityPerCarton: item.quantityPerCarton,
                 savedSuccess: true,
@@ -1041,6 +1123,8 @@ export function OdooUnitFixerModal({
       const payload = itemsToUpdate.map((item) => {
         const isProdChanged =
           item.odooProductId && item.odooProductId !== item.originalOdooProductId
+        const isUomChanged =
+          item.odooUomId && item.odooUomId !== item.originalOdooUomId
         return {
           lineId: item.lineId,
           requestId: item.requestId,
@@ -1049,7 +1133,7 @@ export function OdooUnitFixerModal({
           newDescription: isProdChanged
             ? item.odooDisplayNameFull || item.productName
             : undefined,
-          newUomId: isProdChanged ? item.odooUomId : undefined,
+          newUomId: isProdChanged || isUomChanged ? item.odooUomId : undefined,
           quantity: item.newOdooQty,
         }
       })
@@ -1072,6 +1156,8 @@ export function OdooUnitFixerModal({
                 ...x,
                 originalOdooQty: x.newOdooQty,
                 originalOdooProductId: x.odooProductId,
+                originalOdooUomId: x.odooUomId,
+                originalUomFactor: x.odooUomFactor,
                 originalProductName: x.productName,
                 originalQuantityPerCarton: x.quantityPerCarton,
                 savedSuccess: true,
@@ -1119,6 +1205,8 @@ export function OdooUnitFixerModal({
       const payload = itemsToUpdate.map((item) => {
         const isProdChanged =
           item.odooProductId && item.odooProductId !== item.originalOdooProductId
+        const isUomChanged =
+          item.odooUomId && item.odooUomId !== item.originalOdooUomId
         return {
           lineId: item.lineId,
           requestId: item.requestId,
@@ -1127,7 +1215,7 @@ export function OdooUnitFixerModal({
           newDescription: isProdChanged
             ? item.odooDisplayNameFull || item.productName
             : undefined,
-          newUomId: isProdChanged ? item.odooUomId : undefined,
+          newUomId: isProdChanged || isUomChanged ? item.odooUomId : undefined,
           quantity: item.newOdooQty,
         }
       })
@@ -1150,6 +1238,8 @@ export function OdooUnitFixerModal({
                 ...x,
                 originalOdooQty: x.newOdooQty,
                 originalOdooProductId: x.odooProductId,
+                originalOdooUomId: x.odooUomId,
+                originalUomFactor: x.odooUomFactor,
                 originalProductName: x.productName,
                 originalQuantityPerCarton: x.quantityPerCarton,
                 savedSuccess: true,
@@ -1199,7 +1289,7 @@ export function OdooUnitFixerModal({
         branchName: l.branchName,
         errorCount: 0,
       }
-      if (isBrokenCarton(l.originalOdooQty, l.quantityPerCarton)) {
+      if (isBrokenCarton(l.originalOdooQty, l.quantityPerCarton, l.originalUomFactor)) {
         existing.errorCount += 1
       }
       map.set(l.requestId, existing)
@@ -1217,7 +1307,7 @@ export function OdooUnitFixerModal({
 
     if (showErrorsOnly) {
       list = list.filter((l) =>
-        isBrokenCarton(l.originalOdooQty, l.quantityPerCarton)
+        isBrokenCarton(l.originalOdooQty, l.quantityPerCarton, l.originalUomFactor)
       )
     }
 
@@ -1256,7 +1346,7 @@ export function OdooUnitFixerModal({
   const stats = useMemo(() => {
     const totalLines = lines.length
     const brokenCount = lines.filter((l) =>
-      isBrokenCarton(l.originalOdooQty, l.quantityPerCarton)
+      isBrokenCarton(l.originalOdooQty, l.quantityPerCarton, l.originalUomFactor)
     ).length
     const pendingChangesCount = filteredLines.filter((l) =>
       isItemModified(l)
@@ -1581,27 +1671,34 @@ export function OdooUnitFixerModal({
 
                   const origBroken = isBrokenCarton(
                     item.originalOdooQty,
-                    item.quantityPerCarton
+                    item.quantityPerCarton,
+                    item.originalUomFactor
                   )
                   const newBroken = isBrokenCarton(
                     item.newOdooQty,
-                    item.quantityPerCarton
+                    item.quantityPerCarton,
+                    item.odooUomFactor
                   )
                   const isChanged = isItemModified(item)
                   const isProdReplaced =
                     item.odooProductId !== item.originalOdooProductId
 
-                  const origCartons =
-                    item.quantityPerCarton > 0
-                      ? Number(
-                          (item.originalOdooQty / item.quantityPerCarton).toFixed(2)
-                        )
-                      : item.originalOdooQty
-
-                  const newCartons =
-                    item.quantityPerCarton > 0
-                      ? Number((item.newOdooQty / item.quantityPerCarton).toFixed(2))
-                      : item.newOdooQty
+                  const origBaseQty = cleanDecimal(
+                    item.originalOdooQty * (item.originalUomFactor || 1),
+                    6
+                  )
+                  const newBaseQty = cleanDecimal(
+                    item.newOdooQty * (item.odooUomFactor || 1),
+                    6
+                  )
+                  const origCartons = cleanDecimal(
+                    origBaseQty / safePackSize(item.quantityPerCarton),
+                    4
+                  )
+                  const newCartons = cleanDecimal(
+                    newBaseQty / safePackSize(item.quantityPerCarton),
+                    4
+                  )
 
                   const wp =
                     (item.productCode &&
@@ -1906,12 +2003,13 @@ export function OdooUnitFixerModal({
                           </span>
                         </TableCell>
 
-                        {/* New Odoo Quantity Input */}
+                        {/* New Odoo Quantity Input & Multi-UoM Selector */}
                         <TableCell className="text-center bg-emerald-50/30 py-2.5">
                           <div className="flex flex-col items-center gap-1">
                             <Input
                               type="number"
-                              min={1}
+                              step="any"
+                              min={0}
                               value={item.newOdooQty}
                               onChange={(e) =>
                                 handleUpdateOdooQty(
@@ -1925,7 +2023,31 @@ export function OdooUnitFixerModal({
                                   : "border-emerald-300 text-emerald-800"
                               }`}
                             />
-                            {newBroken && item.quantityPerCarton > 1 && (
+                            {item.availableUoms && item.availableUoms.length > 1 && (
+                              <select
+                                value={item.odooUomId || ""}
+                                onChange={(e) =>
+                                  handleChangeLineUom(item.lineId, Number(e.target.value))
+                                }
+                                className="text-[10px] font-bold text-emerald-800 bg-white border border-emerald-300 rounded px-1.5 py-0.5 max-w-[140px]"
+                                dir="ltr"
+                              >
+                                {item.availableUoms.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.name}
+                                    {!u.is_base && u.factor_to_base !== 1
+                                      ? ` (×${formatDecimal(u.factor_to_base, 4)})`
+                                      : ""}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            {item.odooUomFactor !== 1 && (
+                              <span className="text-[9px] text-purple-700 font-semibold" dir="ltr">
+                                = {formatDecimal(newBaseQty, 4)} {item.baseUomName}
+                              </span>
+                            )}
+                            {newBroken && item.quantityPerCarton !== 1 && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1934,7 +2056,8 @@ export function OdooUnitFixerModal({
                                     computeSuggestedOdooQty(
                                       item.newOdooQty,
                                       item.quantityPerCarton,
-                                      roundingRule
+                                      roundingRule,
+                                      item.odooUomFactor
                                     )
                                   )
                                 }
@@ -1944,7 +2067,8 @@ export function OdooUnitFixerModal({
                                 {computeSuggestedOdooQty(
                                   item.newOdooQty,
                                   item.quantityPerCarton,
-                                  roundingRule
+                                  roundingRule,
+                                  item.odooUomFactor
                                 )}
                               </button>
                             )}
@@ -2093,9 +2217,9 @@ export function OdooUnitFixerModal({
                   min={1}
                   value={addCartonSize}
                   onChange={(e) => {
-                    const f = Math.max(1, parseFloat(e.target.value) || 1)
+                    const f = safePackSize(parseFloat(e.target.value))
                     setAddCartonSize(f)
-                    setAddOdooPieceQty(Number((addCartonsCount * f).toFixed(2)))
+                    setAddOdooPieceQty(cleanDecimal(addCartonsCount * f, 4))
                   }}
                   className="h-9 bg-white text-center font-bold text-xs"
                 />
@@ -2113,9 +2237,9 @@ export function OdooUnitFixerModal({
                     size="icon"
                     className="h-9 w-8 bg-white"
                     onClick={() => {
-                      const nextC = Math.max(1, Math.floor(addCartonsCount) - 1)
+                      const nextC = Math.max(0, cleanDecimal(addCartonsCount - 1, 4))
                       setAddCartonsCount(nextC)
-                      setAddOdooPieceQty(Number((nextC * addCartonSize).toFixed(2)))
+                      setAddOdooPieceQty(cleanDecimal(nextC * addCartonSize, 4))
                     }}
                   >
                     <Minus className="h-3 w-3" />
@@ -2128,7 +2252,7 @@ export function OdooUnitFixerModal({
                     onChange={(e) => {
                       const c = Math.max(0, parseFloat(e.target.value) || 0)
                       setAddCartonsCount(c)
-                      setAddOdooPieceQty(Number((c * addCartonSize).toFixed(2)))
+                      setAddOdooPieceQty(cleanDecimal(c * addCartonSize, 4))
                     }}
                     className="h-9 bg-white text-center font-bold text-xs border-blue-300"
                   />
@@ -2140,7 +2264,7 @@ export function OdooUnitFixerModal({
                     onClick={() => {
                       const nextC = Math.floor(addCartonsCount) + 1
                       setAddCartonsCount(nextC)
-                      setAddOdooPieceQty(Number((nextC * addCartonSize).toFixed(2)))
+                      setAddOdooPieceQty(cleanDecimal(nextC * addCartonSize, 4))
                     }}
                   >
                     <Plus className="h-3 w-3" />
@@ -2161,7 +2285,7 @@ export function OdooUnitFixerModal({
                     const pcs = Math.max(0, parseFloat(e.target.value) || 0)
                     setAddOdooPieceQty(pcs)
                     setAddCartonsCount(
-                      addCartonSize > 0 ? Number((pcs / addCartonSize).toFixed(2)) : pcs
+                      addCartonSize > 0 ? cleanDecimal(pcs / addCartonSize, 4) : pcs
                     )
                   }}
                   className="h-9 bg-white text-center font-bold text-xs border-emerald-400"

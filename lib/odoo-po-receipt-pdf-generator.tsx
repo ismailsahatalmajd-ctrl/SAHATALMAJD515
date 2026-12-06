@@ -1,6 +1,7 @@
 import { getInvoiceSettings } from "@/lib/invoice-settings-store"
 import { db } from "@/lib/db"
 import { getSafeImageSrc } from "@/lib/utils"
+import { cleanDecimal, formatDecimal, safePackSize } from "@/lib/odoo-uom-utils"
 
 export interface POReceiptPrintItem {
   receiptNumber: string
@@ -14,6 +15,8 @@ export interface POReceiptPrintItem {
   demandQty: number
   receivedQty: number
   odooUnit: string
+  originalOdooQty?: number
+  originalOdooUnit?: string
   quantityPerCarton?: number
   warehouseQty?: number
   warehouseUnit?: string
@@ -92,10 +95,7 @@ export async function generateOdooPOReceiptPDF(
           if (websiteProduct) {
             if (!warehouseUnit) warehouseUnit = websiteProduct.unit || "Carton"
             if (!item.quantityPerCarton) {
-              quantityPerCarton = Math.max(
-                1,
-                Number(websiteProduct.quantityPerCarton) || 1
-              )
+              quantityPerCarton = safePackSize(websiteProduct.quantityPerCarton)
             }
             if (!imageUrl && websiteProduct.image) {
               if (websiteProduct.image === "DB_IMAGE") {
@@ -111,11 +111,13 @@ export async function generateOdooPOReceiptPDF(
 
       const warehouseQty =
         item.warehouseQty !== undefined
-          ? item.warehouseQty
-          : Number((receivedQty / Math.max(1, quantityPerCarton)).toFixed(2))
+          ? cleanDecimal(item.warehouseQty, 4)
+          : cleanDecimal(receivedQty / safePackSize(quantityPerCarton), 4)
 
       return {
         ...item,
+        demandQty: cleanDecimal(item.demandQty, 4),
+        receivedQty: cleanDecimal(receivedQty, 4),
         imageUrl,
         quantityPerCarton,
         warehouseQty,
@@ -153,8 +155,12 @@ export async function generateOdooPOReceiptPDF(
         : ""
 
       const packBadge =
-        item.quantityPerCarton && item.quantityPerCarton > 1
+        item.quantityPerCarton && item.quantityPerCarton !== 1
           ? `<span style="font-size:8.5px; color:#64748b;">(Pack: ${item.quantityPerCarton})</span>`
+          : ""
+      const origUomBadge =
+        item.originalOdooQty !== undefined && item.originalOdooUnit
+          ? `<span style="font-size:8px; color:#475569; background:#f1f5f9; padding:1px 4px; border-radius:3px;">(${formatDecimal(item.originalOdooQty, 4)} ${item.originalOdooUnit})</span>`
           : ""
 
       const statusBadge = item.receiptStatus
@@ -177,6 +183,7 @@ export async function generateOdooPOReceiptPDF(
           <div style="display:flex; align-items:center; justify-content:flex-start; gap:4px; margin-top:2px; flex-wrap:wrap;">
             ${codeBadge}
             ${packBadge}
+            ${origUomBadge}
           </div>
         </td>
         <td style="padding:4px 3px; text-align:center; font-family:monospace; font-weight:600; font-size:8.5px; color:#1e293b; border-left:1px solid #f1f5f9; vertical-align:middle; white-space:nowrap;" dir="ltr">
@@ -268,9 +275,9 @@ export async function generateOdooPOReceiptPDF(
         <tfoot>
           <tr style="background:#f8fafc; border-top:1.5px solid #cbd5e1; font-weight:600; font-size:9.5px; color:#1e293b;">
             <td colspan="5" style="padding:5px 8px; text-align:left; border-left:1px solid #e2e8f0; color:#64748b;">الإجمالي:</td>
-            <td style="padding:5px 3px; text-align:center; border-left:1px solid #e2e8f0;">${totalDemandUnits.toFixed(2)}</td>
-            <td style="padding:5px 3px; text-align:center; border-left:1px solid #e2e8f0;">${totalReceivedUnits.toFixed(2)}</td>
-            <td style="padding:5px 3px; text-align:center; border-left:1px solid #e2e8f0;">${totalReceivedWhQty.toFixed(2)} Boxes</td>
+            <td style="padding:5px 3px; text-align:center; border-left:1px solid #e2e8f0;">${formatDecimal(totalDemandUnits, 4)}</td>
+            <td style="padding:5px 3px; text-align:center; border-left:1px solid #e2e8f0;">${formatDecimal(totalReceivedUnits, 4)}</td>
+            <td style="padding:5px 3px; text-align:center; border-left:1px solid #e2e8f0;">${formatDecimal(totalReceivedWhQty, 4)} Boxes</td>
             <td colspan="3" style="padding:5px; text-align:center; color:#64748b; font-size:8.5px;">${enrichedItems.length} صنف</td>
           </tr>
         </tfoot>

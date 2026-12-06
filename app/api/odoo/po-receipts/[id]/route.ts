@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getOdooServerConfig, validateOdooServerConfig } from "@/lib/odoo-server-config";
 import { authorizeOdooApi } from "@/lib/odoo-api-auth";
+import { enrichOdooLinesWithUomAndPrices } from "@/lib/odoo-uom-server";
 
 export const dynamic = "force-dynamic";
 
@@ -194,10 +195,19 @@ export async function GET(request: Request, context: any) {
       };
     });
 
+    const enrichedLines = await enrichOdooLinesWithUomAndPrices({
+      odooCall,
+      activeDb,
+      uid,
+      apiKey,
+      lines,
+      lineUomField: "product_uom_id",
+    });
+
     return NextResponse.json({
       success: true,
       receipt,
-      lines,
+      lines: enrichedLines,
     });
   } catch (error: any) {
     console.error("Odoo PO Receipt Detail GET Error:", error);

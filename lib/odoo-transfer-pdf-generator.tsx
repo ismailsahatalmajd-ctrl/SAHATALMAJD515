@@ -1,6 +1,14 @@
 import { getInvoiceSettings } from "@/lib/invoice-settings-store"
 import { db } from "@/lib/db"
 import { getSafeImageSrc } from "@/lib/utils"
+import {
+  cleanDecimal,
+  formatDecimalLocale,
+  getLineBaseQuantity,
+  getLineBaseUomName,
+  getLineOriginalUomName,
+  safePackSize,
+} from "@/lib/odoo-uom-utils"
 
 export async function generateOdooTransferPDF(transfer: any, transferLines: any[]) {
   const w = window.open("", "_blank")
@@ -44,7 +52,11 @@ export async function generateOdooTransferPDF(transfer: any, transferLines: any[
     let imageUrl = '';
     let warehouseUnit = '';
     let quantityPerCarton = 1;
-    let warehouseQty = line.quantity;
+    const baseQty = getLineBaseQuantity(line);
+    const baseUom = getLineBaseUomName(line);
+    const origUom = getLineOriginalUomName(line);
+    const convFactor = Number(line.uom_conversion_factor) || 1;
+    let warehouseQty = baseQty;
     try {
       const lineName = line.product_id ? line.product_id[1] : (line.description || '');
       const matchCode = lineName.match(/^\[(.*?)\]/);
@@ -54,8 +66,8 @@ export async function generateOdooTransferPDF(transfer: any, transferLines: any[
         const websiteProduct = await db.products.where('productCode').equals(odooCode).first();
         if (websiteProduct) {
           warehouseUnit = websiteProduct.unit || '';
-          quantityPerCarton = websiteProduct.quantityPerCarton || 1;
-          warehouseQty = line.quantity / quantityPerCarton;
+          quantityPerCarton = safePackSize(websiteProduct.quantityPerCarton);
+          warehouseQty = cleanDecimal(baseQty / quantityPerCarton, 4);
 
           if (websiteProduct.image === 'DB_IMAGE') {
             const rec = await db.productImages.get(websiteProduct.id);
@@ -80,7 +92,7 @@ export async function generateOdooTransferPDF(transfer: any, transferLines: any[
       }
     } catch(e) {}
     
-    return { ...line, imageUrl, warehouseUnit, warehouseQty, quantityPerCarton };
+    return { ...line, imageUrl, warehouseUnit, warehouseQty: cleanDecimal(warehouseQty, 4), quantityPerCarton, baseQty, baseUom, origUom, convFactor };
   }));
 
   const pdfContent = `
@@ -221,14 +233,15 @@ export async function generateOdooTransferPDF(transfer: any, transferLines: any[
             ${line.product_id ? line.product_id[1] : line.description}
           </td>
           <td class="text-center font-bold text-blue-700 bg-blue-50/30" style="font-size:0.75rem;">
-            ${(Number.isInteger(line.warehouseQty) ? line.warehouseQty : Number(line.warehouseQty.toFixed(2))).toLocaleString('en-US')}
+            ${formatDecimalLocale(line.warehouseQty, 4)}
             <br/>
             <span style="font-size:0.55rem; color:#64748b;">${line.warehouseUnit || '-'}</span>
           </td>
           <td class="text-center font-bold" style="font-size:0.75rem;">
-            ${Number(line.quantity).toLocaleString('en-US')}
+            ${formatDecimalLocale(Number(line.quantity), 4)}
             <br/>
-            <span style="font-size:0.55rem; color:#64748b;">${line.product_uom_id ? line.product_uom_id[1] : '-'}</span>
+            <span style="font-size:0.55rem; color:#64748b;">${line.origUom || '-'}</span>
+            ${line.convFactor && line.convFactor !== 1 ? `<div style="font-size:0.55rem; color:#6b21a8;">(= ${formatDecimalLocale(line.baseQty, 4)} ${line.baseUom})</div>` : ''}
           </td>
         </tr>
       `).join('')}

@@ -175,14 +175,18 @@ export async function POST(request: Request) {
                 const newReqId = Array.isArray(createRes) ? createRes[0] : Number(createRes);
 
                 for (const line of reqLines) {
+                    const lineVals: Record<string, any> = {
+                        approval_request_id: newReqId,
+                        product_id: parseInt(line.productId),
+                        quantity: parseFloat(line.quantity),
+                    };
+                    if (line.uomId && !isNaN(parseInt(line.uomId))) {
+                        lineVals.product_uom_id = parseInt(line.uomId);
+                    }
                     await odooCall("object", "execute_kw", [
                         ODOO_CONFIG.db, uid, ODOO_CONFIG.apiKey,
                         "approval.product.line", "create",
-                        [[{
-                            approval_request_id: newReqId,
-                            product_id: parseInt(line.productId),
-                            quantity: parseFloat(line.quantity),
-                        }]],
+                        [[lineVals]],
                         { context: { lang: "en_US" } }
                     ]);
                 }
@@ -262,14 +266,18 @@ export async function POST(request: Request) {
 
         // 2. Create approval.product.line records linked to the new request
         for (const line of lines) {
+            const lineVals: Record<string, any> = {
+                approval_request_id: newRequestId,
+                product_id: parseInt(line.productId),
+                quantity: parseFloat(line.quantity),
+            };
+            if (line.uomId && !isNaN(parseInt(line.uomId))) {
+                lineVals.product_uom_id = parseInt(line.uomId);
+            }
             await odooCall("object", "execute_kw", [
                 ODOO_CONFIG.db, uid, ODOO_CONFIG.apiKey,
                 "approval.product.line", "create",
-                [[{
-                    approval_request_id: newRequestId,
-                    product_id: parseInt(line.productId),
-                    quantity: parseFloat(line.quantity),
-                }]],
+                [[lineVals]],
                 { context: { lang: "en_US" } }
             ]);
         }

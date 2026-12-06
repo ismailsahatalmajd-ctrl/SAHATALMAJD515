@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getOdooServerConfig, validateOdooServerConfig } from "@/lib/odoo-server-config";
 import { authorizeOdooApi } from "@/lib/odoo-api-auth";
+import { enrichOdooLinesWithUomAndPrices } from "@/lib/odoo-uom-server";
 
 export const dynamic = "force-dynamic";
 
@@ -245,10 +246,19 @@ export async function GET(request: Request) {
         };
       });
 
+      const enrichedLines = await enrichOdooLinesWithUomAndPrices({
+        odooCall,
+        activeDb,
+        uid,
+        apiKey,
+        lines,
+        lineUomField: "product_uom_id",
+      });
+
       return NextResponse.json({
         success: true,
         receipt,
-        lines,
+        lines: enrichedLines,
       });
     }
 
@@ -399,9 +409,18 @@ export async function POST(request: Request) {
       };
     });
 
+    const enrichedLines = await enrichOdooLinesWithUomAndPrices({
+      odooCall,
+      activeDb,
+      uid,
+      apiKey,
+      lines: normalizedLines,
+      lineUomField: "product_uom_id",
+    });
+
     return NextResponse.json({
       success: true,
-      lines: normalizedLines,
+      lines: enrichedLines,
     });
   } catch (error: any) {
     console.error("Odoo PO Receipts POST Error:", error);

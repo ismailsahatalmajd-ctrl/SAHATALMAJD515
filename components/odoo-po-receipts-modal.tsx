@@ -38,6 +38,11 @@ import {
   type POReceiptPrintItem,
 } from "@/lib/odoo-po-receipt-pdf-generator"
 import { fetchOdooApi } from "@/lib/odoo-client"
+import {
+  cleanDecimal,
+  formatDecimal,
+  safePackSize,
+} from "@/lib/odoo-uom-utils"
 
 interface POReceipt {
   id: number
@@ -63,6 +68,11 @@ interface POReceiptLine {
   quantity: number
   received_qty?: number
   product_uom_id: [number, string] | false
+  base_uom_id?: [number, string] | false
+  uom_conversion_factor?: number
+  base_quantity?: number
+  demand_base_qty?: number
+  received_base_qty?: number
   product_packaging_id?: [number, string] | false
   product_packaging_qty?: number
   state?: string
@@ -229,13 +239,13 @@ export function OdooPOReceiptsModal({
               .equals(cleanCode)
               .first()
             if (websiteProduct) {
-              quantityPerCarton = Math.max(1, Number(websiteProduct.quantityPerCarton) || 1)
+              quantityPerCarton = safePackSize(websiteProduct.quantityPerCarton)
               warehouseUnit = websiteProduct.unit || "Carton"
             }
           }
 
           // If pack size wasn't in DB, try matching text like 500pcs or *500
-          if (quantityPerCarton <= 1) {
+          if (quantityPerCarton === 1) {
             const pcsMatch = lineName.match(/(\d+)\s*(?:pcs|pc|pieces|حبة|قطعة)\b/i)
             if (pcsMatch && Number(pcsMatch[1]) > 1) {
               quantityPerCarton = Number(pcsMatch[1])
@@ -265,7 +275,7 @@ export function OdooPOReceiptsModal({
   const handleUpdateLineQty = (moveId: number, newQty: number) => {
     const safeQty = Math.max(0, Number(newQty) || 0)
     setLines((prev) =>
-      prev.map((l) => (l.id === moveId ? { ...l, quantity: Number(safeQty.toFixed(2)) } : l))
+      prev.map((l) => (l.id === moveId ? { ...l, quantity: cleanDecimal(safeQty, 4) } : l))
     )
   }
 
@@ -375,6 +385,13 @@ export function OdooPOReceiptsModal({
         const poNum = parentReceipt?.origin ? parentReceipt.origin : ""
         const rName = parentReceipt?.name || (Array.isArray(l.picking_id) ? l.picking_id[1] : `#${pId}`)
 
+        const convFactor = Number(l.uom_conversion_factor) > 0 ? Number(l.uom_conversion_factor) : 1
+        const demandRaw = Number(l.demand) || Number(l.quantity) || 0
+        const receivedRaw = Number(l.received_qty) || Number(l.quantity) || 0
+        const baseUomName = Array.isArray(l.base_uom_id) && l.base_uom_id[1]
+          ? String(l.base_uom_id[1])
+          : (Array.isArray(l.product_uom_id) ? l.product_uom_id[1] : "Units")
+
         return {
           receiptNumber: rName,
           poNumber: poNum,
@@ -384,9 +401,11 @@ export function OdooPOReceiptsModal({
           receiptStatus: parentReceipt?.state,
           productCode: code,
           productName: cleanName,
-          demandQty: Number(l.demand) || Number(l.quantity) || 0,
-          receivedQty: Number(l.received_qty) || Number(l.quantity) || 0,
-          odooUnit: Array.isArray(l.product_uom_id) ? l.product_uom_id[1] : "Units",
+          demandQty: cleanDecimal(demandRaw * convFactor, 4),
+          receivedQty: cleanDecimal(receivedRaw * convFactor, 4),
+          odooUnit: baseUomName,
+          originalOdooQty: convFactor !== 1 ? cleanDecimal(receivedRaw, 4) : undefined,
+          originalOdooUnit: convFactor !== 1 && Array.isArray(l.product_uom_id) ? String(l.product_uom_id[1]) : undefined,
         }
       })
 
@@ -821,9 +840,12 @@ export function OdooPOReceiptsModal({
                         const code = matchCode ? matchCode[1].trim() : ""
                         const cleanName = extractCleanEnglishName(lineName)
                         const odooUnit = line.product_uom_id ? line.product_uom_id[1] : "Units"
+                        const baseUnit = line.base_uom_id ? line.base_uom_id[1] : odooUnit
+                        const convFactor = Number(line.uom_conversion_factor) > 0 ? Number(line.uom_conversion_factor) : 1
 
-                        const packSize = line.quantityPerCarton || 1
-                        const whQty = Number((line.quantity / Math.max(1, packSize)).toFixed(2))
+                        const packSize = safePackSize(line.quantityPerCarton)
+                        const baseQty = cleanDecimal(line.quantity * convFactor, 6)
+                        const whQty = cleanDecimal(baseQty / packSize, 4)
 
                         const isDone = selectedReceipt.state === "done"
 
@@ -847,9 +869,14 @@ export function OdooPOReceiptsModal({
                                     [{code}]
                                   </span>
                                 )}
-                                {packSize > 1 && (
+                                {packSize !== 1 && (
                                   <span className="text-[10px] text-slate-500 font-semibold">
-                                    (الشد: {packSize} {odooUnit}/{line.warehouseUnit || "كرتون"})
+                                    (الشد: {packSize} {baseUnit}/{line.warehouseUnit || "كرتون"})
+                                  </span>
+                                )}
+                                {convFactor !== 1 && (
+                                  <span className="text-[10px] text-purple-800 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-200 font-semibold" dir="ltr">
+                                    1 {odooUnit} = {formatDecimal(convFactor, 4)} {baseUnit}
                                   </span>
                                 )}
                               </div>

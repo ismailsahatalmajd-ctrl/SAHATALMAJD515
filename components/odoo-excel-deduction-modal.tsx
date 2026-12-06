@@ -36,6 +36,14 @@ import ExcelJS from "exceljs"
 import { db } from "@/lib/db"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getSafeImageSrc } from "@/lib/utils"
+import {
+  cleanDecimal,
+  formatDecimal,
+  safePackSize,
+  getLineBaseQuantity,
+  getLineBaseUomName,
+  getLineOriginalUomName,
+} from "@/lib/odoo-uom-utils"
 
 interface OdooExcelDeductionModalProps {
   isOpen: boolean
@@ -52,6 +60,7 @@ interface InvoiceDeductionItem {
   productName: string
   odooQty: number
   odooUnit: string
+  originalUomNotes?: string[]
   quantityPerCarton: number
   originalWarehouseQty: number
   disbursedQty: number // Editable disbursed quantity (in warehouse unit)
@@ -771,6 +780,7 @@ export function OdooExcelDeductionModal({
             name: string
             odooQty: number
             odooUnit: string
+            originalUomNotes: string[]
             date?: string
             origin?: string
           }
@@ -784,8 +794,10 @@ export function OdooExcelDeductionModal({
           const rawCode = matchCode ? matchCode[1].trim() : ""
           const code = normalizeCode(rawCode)
           const cleanName = extractCleanEnglishName(lineName)
-          const qty =
+          const rawLineQty =
             Number(line.quantity || line.product_qty || line.qty_received) || 0
+          const baseQty = getLineBaseQuantity(line)
+          const qty = baseQty > 0 ? baseQty : rawLineQty
 
           if (qty <= 0) continue
 
@@ -794,20 +806,27 @@ export function OdooExcelDeductionModal({
 
           const lineDate = line.date || line.scheduled_date || line.date_done || ""
           const lineOrigin = line.origin || ""
-          const odooUnit = line.product_uom_id
-            ? line.product_uom_id[1]
-            : "Units"
+          const baseUom = getLineBaseUomName(line)
+          const origUom = getLineOriginalUomName(line)
+          const convFactor = Number(line.uom_conversion_factor) || 1
+          const note =
+            convFactor !== 1 || (origUom && baseUom && origUom !== baseUom)
+              ? `${formatDecimal(rawLineQty, 4)} ${origUom} (= ${formatDecimal(qty, 4)} ${baseUom})`
+              : ""
+
           const existing = map.get(key)
           if (existing) {
-            existing.odooQty += qty
+            existing.odooQty = cleanDecimal(existing.odooQty + qty, 6)
+            if (note) existing.originalUomNotes.push(note)
             if (!existing.date && lineDate) existing.date = lineDate
             if (!existing.origin && lineOrigin) existing.origin = lineOrigin
           } else {
             map.set(key, {
               code,
               name: cleanName,
-              odooQty: qty,
-              odooUnit,
+              odooQty: cleanDecimal(qty, 6),
+              odooUnit: baseUom,
+              originalUomNotes: note ? [note] : [],
               date: lineDate,
               origin: lineOrigin,
             })
@@ -825,22 +844,23 @@ export function OdooExcelDeductionModal({
               .equals(val.code)
               .first()
             if (websiteProduct) {
-              const wpCarton = Number(websiteProduct.quantityPerCarton)
-              quantityPerCarton = (!isNaN(wpCarton) && wpCarton > 0) ? wpCarton : 1
+              quantityPerCarton = safePackSize(websiteProduct.quantityPerCarton)
               warehouseUnit = websiteProduct.unit || "Carton"
             }
           }
 
-          const whQty = Number(
-            (val.odooQty / (quantityPerCarton > 0 ? quantityPerCarton : 1)).toFixed(2)
+          const whQty = cleanDecimal(
+            val.odooQty / safePackSize(quantityPerCarton),
+            4
           )
 
           items.push({
             id: key,
             productCode: val.code,
             productName: val.name,
-            odooQty: Number(val.odooQty.toFixed(2)),
+            odooQty: cleanDecimal(val.odooQty, 4),
             odooUnit: val.odooUnit,
+            originalUomNotes: val.originalUomNotes.length > 0 ? val.originalUomNotes : undefined,
             quantityPerCarton,
             originalWarehouseQty: whQty,
             disbursedQty: whQty,
@@ -1258,7 +1278,7 @@ export function OdooExcelDeductionModal({
               rowNumber,
               row.getCell(col.colNumber)
             )
-            rawRowValues[col.colNumber] = Number(v.num.toFixed(2))
+            rawRowValues[col.colNumber] = cleanDecimal(v.num, 4)
           }
 
           const rowData: ExcelRowData = {
@@ -1268,11 +1288,11 @@ export function OdooExcelDeductionModal({
             name,
             rawName,
             unit: unitText || undefined,
-            packSize: packVal > 1 ? packVal : undefined,
-            currentStock: Number(stockInfo.num.toFixed(2)),
+            packSize: packVal > 0 ? cleanDecimal(packVal, 6) : undefined,
+            currentStock: cleanDecimal(stockInfo.num, 4),
             stockIsFormula: stockInfo.isFormula,
             stockFormula: stockInfo.formula,
-            currentIssues: Number(issuesInfo.num.toFixed(2)),
+            currentIssues: cleanDecimal(issuesInfo.num, 4),
             issuesIsFormula: issuesInfo.isFormula,
             issuesFormula: issuesInfo.formula,
             rawRowValues,
@@ -1329,10 +1349,9 @@ export function OdooExcelDeductionModal({
                 odooUnit: item.odooUnit,
               })
 
-              const newWhQty = Number(
-                (
-                  item.odooQty / Math.max(1, resolved.quantityPerCarton)
-                ).toFixed(2)
+              const newWhQty = cleanDecimal(
+                item.odooQty / safePackSize(resolved.quantityPerCarton),
+                4
               )
               const wasManuallyEditedQty =
                 item.disbursedQty !== item.originalWarehouseQty
@@ -1416,10 +1435,9 @@ export function OdooExcelDeductionModal({
       odooUnit: targetItem.odooUnit,
     })
 
-    const newWhQty = Number(
-      (
-        targetItem.odooQty / Math.max(1, resolved.quantityPerCarton)
-      ).toFixed(2)
+    const newWhQty = cleanDecimal(
+      targetItem.odooQty / safePackSize(resolved.quantityPerCarton),
+      4
     )
 
     setInvoiceItems((prev) =>
@@ -1796,13 +1814,14 @@ export function OdooExcelDeductionModal({
         const rowData = excelRowMap.get(rowNumber)
         if (!rowEl || !rowData) continue
 
-        const wQtyNum = Number(ded.disbursedQty.toFixed(2))
-        const oQtyNum = Number(ded.odooQty.toFixed(2))
+        const wQtyNum = cleanDecimal(ded.disbursedQty, 4)
+        const oQtyNum = cleanDecimal(ded.odooQty, 4)
 
         // 1. Update Issues (المصروفات) cell
         if (excelIssuesCol > 0) {
-          const newIssuesVal = Number(
-            (rowData.currentIssues + wQtyNum).toFixed(2)
+          const newIssuesVal = cleanDecimal(
+            rowData.currentIssues + wQtyNum,
+            4
           )
           updateNumericCellXml(
             rowEl,
@@ -1816,12 +1835,11 @@ export function OdooExcelDeductionModal({
 
         // 2. Update Stock (الرصيد) cell (keeping <f> formula untouched!)
         if (excelStockCol > 0) {
-          const newStockVal = Number(
-            (
-              isReceiveMode
-                ? rowData.currentStock + wQtyNum
-                : rowData.currentStock - wQtyNum
-            ).toFixed(2)
+          const newStockVal = cleanDecimal(
+            isReceiveMode
+              ? rowData.currentStock + wQtyNum
+              : rowData.currentStock - wQtyNum,
+            4
           )
           updateNumericCellXml(
             rowEl,
@@ -1839,11 +1857,11 @@ export function OdooExcelDeductionModal({
             (it) => it.matchedExcelRowNumber === rowNumber
           )
           for (const it of itemsForRow) {
-            const itQty = Number(it.disbursedQty.toFixed(2))
+            const itQty = cleanDecimal(it.disbursedQty, 4)
             if (itQty <= 0) continue
 
             const dateStr = formatReceiptDate(it.date)
-            const qtyFormatted = Number.isInteger(itQty) ? String(itQty) : itQty.toFixed(2)
+            const qtyFormatted = formatDecimal(itQty, 4)
             const rawUnit = (it.warehouseUnit || "carton").trim().toLowerCase()
             let unitFormatted = "carton"
             if (rawUnit === "pcs" || rawUnit === "pc" || rawUnit === "حبة" || rawUnit === "قطعة") {
@@ -2264,17 +2282,17 @@ export function OdooExcelDeductionModal({
                     : undefined
 
                   const excelIssues = matchedRow ? matchedRow.currentIssues : 0
-                  const finalIssues = Number(
-                    (excelIssues + item.disbursedQty).toFixed(2)
+                  const finalIssues = cleanDecimal(
+                    excelIssues + item.disbursedQty,
+                    4
                   )
 
                   const excelStock = matchedRow ? matchedRow.currentStock : 0
-                  const finalStock = Number(
-                    (
-                      isReceiveMode
-                        ? excelStock + item.disbursedQty
-                        : excelStock - item.disbursedQty
-                    ).toFixed(2)
+                  const finalStock = cleanDecimal(
+                    isReceiveMode
+                      ? excelStock + item.disbursedQty
+                      : excelStock - item.disbursedQty,
+                    4
                   )
 
                   return (
@@ -2312,9 +2330,18 @@ export function OdooExcelDeductionModal({
                           <span className="text-[10px] text-slate-500">
                             Odoo: <strong>{item.odooQty}</strong> {item.odooUnit}
                           </span>
-                          {item.quantityPerCarton > 1 && (
+                          {item.quantityPerCarton !== 1 && (
                             <span className="text-[10px] text-slate-500">
                               (Pack: {item.quantityPerCarton})
+                            </span>
+                          )}
+                          {item.originalUomNotes && item.originalUomNotes.length > 0 && (
+                            <span
+                              className="text-[10px] text-purple-800 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-200 font-medium"
+                              dir="ltr"
+                              title="Converted from secondary Odoo UoM to base unit"
+                            >
+                              UoM: {item.originalUomNotes.join(" + ")}
                             </span>
                           )}
                           {isReceiveMode && (
@@ -2359,7 +2386,7 @@ export function OdooExcelDeductionModal({
                                 item.id,
                                 Math.max(
                                   0,
-                                  Number((item.disbursedQty - 1).toFixed(2))
+                                  cleanDecimal(item.disbursedQty - 1, 4)
                                 )
                               )
                             }
@@ -2394,7 +2421,7 @@ export function OdooExcelDeductionModal({
                             onClick={() =>
                               handleUpdateDisbursedQty(
                                 item.id,
-                                Number((item.disbursedQty + 1).toFixed(2))
+                                cleanDecimal(item.disbursedQty + 1, 4)
                               )
                             }
                           >

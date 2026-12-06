@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getOdooServerConfig, validateOdooServerConfig } from "@/lib/odoo-server-config";
 import { authorizeOdooApi } from "@/lib/odoo-api-auth";
+import { enrichOdooLinesWithUomAndPrices } from "@/lib/odoo-uom-server";
 
 export const dynamic = 'force-dynamic';
 
@@ -50,17 +51,34 @@ export async function GET(request: Request, context: any) {
         const stock_ids = requests?.[0]?.stock_ids || [];
 
         // Fetch Approval Product Lines
-        const approvalLines = await odooCall("object", "execute_kw", [
-            activeDb, uid, apiKey,
-            "approval.product.line", "search_read",
-            [[["approval_request_id", "=", id]]],
-            { 
-                fields: ["id", "product_id", "description", "quantity", "product_uom_id"],
-                context: { lang: "en_US" }
-            }
-        ]);
+        let approvalLines: any[] = [];
+        try {
+            approvalLines = await odooCall("object", "execute_kw", [
+                activeDb, uid, apiKey,
+                "approval.product.line", "search_read",
+                [[["approval_request_id", "=", id]]],
+                { 
+                    fields: ["id", "product_id", "description", "quantity", "product_uom_id", "allowed_uom_ids"],
+                    context: { lang: "en_US" }
+                }
+            ]);
+        } catch {
+            approvalLines = await odooCall("object", "execute_kw", [
+                activeDb, uid, apiKey,
+                "approval.product.line", "search_read",
+                [[["approval_request_id", "=", id]]],
+                { 
+                    fields: ["id", "product_id", "description", "quantity", "product_uom_id"],
+                    context: { lang: "en_US" }
+                }
+            ]);
+        }
 
-        let lines = approvalLines.map((l: any) => ({
+        const enrichedApprovalLines = await enrichOdooLinesWithUomAndPrices({
+            odooCall, activeDb, uid, apiKey, lines: approvalLines || [], lineUomField: "product_uom_id"
+        });
+
+        let lines = enrichedApprovalLines.map((l: any) => ({
             ...l,
             reserved_quantity: 0,
             missing_quantity: 0,
@@ -156,14 +174,18 @@ export async function PUT(request: Request, context: any) {
 
         // 3. Create new lines
         for (const line of lines) {
+            const lineVals: Record<string, any> = {
+                approval_request_id: id,
+                product_id: parseInt(line.productId),
+                quantity: parseFloat(line.quantity),
+            };
+            if (line.uomId && !isNaN(parseInt(line.uomId))) {
+                lineVals.product_uom_id = parseInt(line.uomId);
+            }
             await odooCall("object", "execute_kw", [
                 activeDb, uid, apiKey,
                 "approval.product.line", "create",
-                [[{
-                    approval_request_id: id,
-                    product_id: parseInt(line.productId),
-                    quantity: parseFloat(line.quantity),
-                }]],
+                [[lineVals]],
                 { context: { lang: "en_US" } }
             ]);
         }

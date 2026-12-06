@@ -2,6 +2,7 @@ import { fetchOdooApi } from "@/lib/odoo-client"
 import { getInvoiceSettings } from "@/lib/invoice-settings-store"
 import { db } from "@/lib/db"
 import { getSafeImageSrc, formatEnglishNumber } from "@/lib/utils"
+import { cleanDecimal, formatDecimalLocale, safePackSize } from "@/lib/odoo-uom-utils"
 
 export interface OdooPickingListColumnSettings {
   showImage: boolean
@@ -123,7 +124,7 @@ export async function generateOdooPickingListPDF(
           if (websiteProduct) {
             warehouseUnit = websiteProduct.unit || ""
             itemNumber = websiteProduct.itemNumber || ""
-            quantityPerCarton = websiteProduct.quantityPerCarton || 1
+            quantityPerCarton = safePackSize(websiteProduct.quantityPerCarton)
             warehouseQty = line.quantity / quantityPerCarton
 
             if (websiteProduct.category) {
@@ -145,8 +146,8 @@ export async function generateOdooPickingListPDF(
         }
       } catch (e) {}
 
-      warehouseQty = Number.isInteger(warehouseQty) ? warehouseQty : Number(warehouseQty.toFixed(2))
-      const odooQty = Number.isInteger(line.quantity) ? line.quantity : Number(line.quantity.toFixed(2))
+      warehouseQty = cleanDecimal(warehouseQty, 4)
+      const odooQty = cleanDecimal(line.quantity, 4)
 
       // Lot Allocation Logic (FEFO)
       const pLots = odooLotsData[line.code] || []
@@ -328,9 +329,9 @@ export async function generateOdooPickingListPDF(
                     const bQty = item.branchQuantities?.[bName] || 0
                     if (bQty > 0) {
                       rowTotalQty += bQty
-                      const formattedBQty = Number.isInteger(bQty) ? bQty : Number(bQty.toFixed(2))
-                      const bWhQtyRaw = bQty / (item.quantityPerCarton || 1)
-                      const bWhQty = Number.isInteger(bWhQtyRaw) ? bWhQtyRaw : Number(bWhQtyRaw.toFixed(2))
+                      const formattedBQty = cleanDecimal(bQty, 4)
+                      const bWhQtyRaw = bQty / safePackSize(item.quantityPerCarton)
+                      const bWhQty = cleanDecimal(bWhQtyRaw, 4)
                       const showSubWh = cols.showBranchWhSubQty && item.quantityPerCarton && item.quantityPerCarton !== 1
 
                       branchCellsHtml += `
@@ -345,7 +346,7 @@ export async function generateOdooPickingListPDF(
                   })
 
                   if (cols.showTotalOdooQty) {
-                    const formattedRowTotal = Number.isInteger(rowTotalQty) ? rowTotalQty : Number(rowTotalQty.toFixed(2))
+                    const formattedRowTotal = cleanDecimal(rowTotalQty, 4)
                     branchCellsHtml += `
                       <td style="text-align:center; background:#eff6ff; font-weight:bold; font-size:13px; color:#1d4ed8; border:1px solid #94a3b8;">
                         ${formatEnglishNumber(formattedRowTotal)}
@@ -355,7 +356,7 @@ export async function generateOdooPickingListPDF(
                 } else if (cols.showTotalOdooQty) {
                   branchCellsHtml = `
                     <td style="text-align:center; font-weight:bold; font-size:13px; color:#b91c1c; background:#fefce8; padding: 2px;">
-                      ${item.odooQty.toLocaleString("en-US")}
+                      ${formatDecimalLocale(item.odooQty, 4)}
                     </td>
                   `
                 }
@@ -365,10 +366,10 @@ export async function generateOdooPickingListPDF(
                   <td style="text-align:center; color:#64748b; font-size:9px;">${rowIndex}</td>
                   ${cols.showImage ? `<td style="text-align:center; padding: 1px;">${item.imageUrl ? `<img src="${item.imageUrl}" style="width:38px; height:38px; object-fit:cover; border-radius:4px; display:block; margin:auto;">` : ""}</td>` : ""}
                   ${cols.showCode ? `<td style="text-align:center; font-family:monospace; font-weight:bold; font-size:10px; padding: 2px;">${item.code || "-"}</td>` : ""}
-                  <td style="text-align:right; font-weight:600; font-size:10px; padding: 3px 5px; line-height:1.25;">${item.name || "-"}</td>
+                  <td style="text-align:right; font-weight:600; font-size:10px; padding: 3px 5px; line-height:1.25;">${item.name || "-"}${item.originalUomNotes && item.originalUomNotes.length > 0 ? `<div style="font-size:8px; color:#6b21a8; font-weight:normal; margin-top:1px;" dir="ltr">${item.originalUomNotes.join(" + ")}</div>` : ""}</td>
                   ${cols.showOdooUnit ? `<td style="text-align:center; font-size:9px; padding: 2px;">${item.uom || "-"}</td>` : ""}
                   ${branchCellsHtml}
-                  ${cols.showWhQty ? `<td style="text-align:center; font-weight:bold; font-size:12px; color:#1d4ed8; padding: 2px;">${item.warehouseQty.toLocaleString("en-US")}</td>` : ""}
+                  ${cols.showWhQty ? `<td style="text-align:center; font-weight:bold; font-size:12px; color:#1d4ed8; padding: 2px;">${formatDecimalLocale(item.warehouseQty, 4)}</td>` : ""}
                   ${cols.showWhUnit ? `<td style="text-align:center; font-size:9px; padding: 2px;">${item.warehouseUnit || "-"}</td>` : ""}
                   ${
                     cols.showDateLot
@@ -376,9 +377,7 @@ export async function generateOdooPickingListPDF(
                           ${item.allocations
                             .map((a: any, i: number) => {
                               const hasLot = a.lotName !== "-"
-                              const qtyStr = Number.isInteger(a.whQty)
-                                ? a.whQty.toLocaleString("en-US")
-                                : Number(a.whQty.toFixed(2)).toLocaleString("en-US")
+                              const qtyStr = formatDecimalLocale(a.whQty, 4)
                               return `<div style="padding: 3px 2px; ${i < item.allocations.length - 1 ? "border-bottom: 1px solid #cbd5e1;" : ""}">
                               ${a.date !== "-" ? a.date : "---"} ${hasLot ? `<strong style="font-size:10px; color:#1d4ed8;">(${qtyStr})</strong>` : ""}
                               ${hasLot ? `<br><span style="font-size:7px; color:#64748b;">${a.lotName}</span>` : ""}
